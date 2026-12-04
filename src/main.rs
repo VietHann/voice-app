@@ -30,6 +30,7 @@ struct App {
     settings_path: PathBuf, volume:f32, voice_filter:String, history_filter:String, rename_id:Option<String>, rename_name:String,
     recording:Option<recording::Recording>, recorded:Option<tempfile::NamedTempFile>, segment_index:usize, segment_only:bool,
     preview:player::Preview,preset_slot:Option<u8>,provenance:String,permission:String,
+    merge_ids:Vec<String>,gap_ms:u32,
 }
 impl App {
     fn new(ctx:&egui::Context, root:PathBuf, lock:fs::File)->Result<Self>{
@@ -59,7 +60,7 @@ impl App {
         Ok(Self{cloud:Cloud::new(root),library,voices,history,_lock:lock,ready:false,page:Page::Studio,
             text:String::new(),selected,speed:settings.speed,steps:settings.steps,player:Player::new(),current:None,
             notice:"Bật T4 khi cần tạo âm thanh. Không tự khởi tạo GPU.".into(),log:String::new(),rx:None,task:String::new(),
-            voice_name:String::new(),transcript:String::new(),reference:None,consent:false,close_after_stop:false,allow_close:false,settings_path,volume:settings.volume,voice_filter:String::new(),history_filter:String::new(),rename_id:None,rename_name:String::new(),recording:None,recorded:None,segment_index:0,segment_only:false,preview:player::Preview::new(),preset_slot:None,provenance:String::new(),permission:String::new()})
+            voice_name:String::new(),transcript:String::new(),reference:None,consent:false,close_after_stop:false,allow_close:false,settings_path,volume:settings.volume,voice_filter:String::new(),history_filter:String::new(),rename_id:None,rename_name:String::new(),recording:None,recorded:None,segment_index:0,segment_only:false,preview:player::Preview::new(),preset_slot:None,provenance:String::new(),permission:String::new(),merge_ids:Vec::new(),gap_ms:300})
     }
     fn busy(&self)->bool{self.rx.is_some()}
     fn owned(&self)->bool{!matches!(self.cloud.session(),Ok(None))}
@@ -240,7 +241,7 @@ impl App {
         if let Some(p)=&self.reference{
             ui.label(p.file_name().unwrap_or_default().to_string_lossy());
             if ui.button("Nghe bản ghi mẫu").clicked(){
-                self.player.stop();
+                self.player.pause();
                 if let Err(e)=self.preview.play(p,self.volume){self.notice=e.to_string();}
             }
         }
@@ -268,7 +269,7 @@ impl App {
             ui.horizontal(|ui|{
                 ui.label(&v.name);
                 if !v.id.starts_with("voice_")&&ui.button("Đổi tên").clicked(){self.rename_id=Some(v.id.clone());self.rename_name=v.name.clone();}
-                if ui.button("Nghe thử").clicked(){self.player.stop();if let Err(e)=self.preview.play(&v.path,self.volume){self.notice=e.to_string();}}
+                if ui.button("Nghe thử").clicked(){self.player.pause();if let Err(e)=self.preview.play(&v.path,self.volume){self.notice=e.to_string();}}
                 if let Ok(Some((source,permission)))=self.library.preset_rights(&v.id){ui.small("Có metadata quyền sử dụng").on_hover_text(format!("{source}\n{permission}"));}
                 if ui.button("Dùng").clicked(){self.selected=v.id.clone();self.page=Page::Studio;}
                 if ui.add_enabled(!self.busy(),egui::Button::new("Xóa")).clicked()&&Self::confirm("Xóa giọng","Xóa bản ghi cục bộ? Cache GPU được giải phóng khi tắt runtime."){
@@ -278,8 +279,32 @@ impl App {
             });
         }
     }
-    fn history_page(&mut self,ui:&mut egui::Ui){
+    fn history_page(&mut self,ui:&mut egui::Ui,ctx:&egui::Context){
         ui.heading("Lịch sử");
+        ui.group(|ui|{
+            ui.label(RichText::new("Ghép các đoạn âm thanh").strong());
+            ui.label("Chọn các bản ghi theo thứ tự muốn ghép. Không cần GPU.");
+            ui.add(egui::Slider::new(&mut self.gap_ms,0..=2000).step_by(50.0).suffix(" ms").text("Khoảng nghỉ"));
+            for (i,id) in self.merge_ids.clone().iter().enumerate(){
+                if let Some(h)=self.history.iter().find(|h|&h.id==id){
+                    let label=format!("{} · {}",i+1,h.text.chars().take(50).collect::<String>());
+                    ui.horizontal(|ui|{ui.label(label);if i>0&&ui.button("Lên").clicked(){self.merge_ids.swap(i,i-1);}if i+1<self.merge_ids.len()&&ui.button("Xuống").clicked(){self.merge_ids.swap(i,i+1);}});
+                }
+            }
+            ui.horizontal(|ui|{
+                if ui.button("Bỏ chọn tất cả").clicked(){self.merge_ids.clear();}
+                if ui.add_enabled(!self.busy()&&self.merge_ids.len()>=2,egui::Button::new("Ghép WAV")).clicked(){
+                    let entries=self.merge_ids.iter().filter_map(|id|self.history.iter().find(|h|&h.id==id)).cloned().collect::<Vec<_>>();
+                    let paths=entries.iter().map(|h|h.path.clone()).collect::<Vec<_>>();
+                    let text=entries.iter().map(|h|h.text.as_str()).collect::<Vec<_>>().join("\n\n");
+                    let gap=self.gap_ms;
+                    if let Some(parent)=paths.first().and_then(|p|p.parent()){
+                        let target=parent.join(format!("merged-{}.wav",uuid::Uuid::new_v4()));
+                        self.launch(ctx,"Đang ghép WAV cục bộ…",move|_|{media::merge_wav(&paths,&target,gap)?;Ok(Event::Generated(target,"Ghép WAV cục bộ; không sử dụng GPU".into(),text,"Bản ghép".into()))});
+                    }
+                }
+            });
+        });
         ui.add(egui::TextEdit::singleline(&mut self.history_filter).hint_text("Tìm nội dung / giọng…"));
         for h in self.history.clone(){
             let filter=self.history_filter.to_lowercase();
@@ -288,11 +313,13 @@ impl App {
                 ui.label(RichText::new(&h.voice).strong());
                 ui.label(h.text.chars().take(150).collect::<String>());
                 ui.horizontal(|ui|{
+                    let selected=self.merge_ids.contains(&h.id);
+                    if ui.add_enabled(!self.busy(),egui::Button::new(if selected{"Bỏ chọn ghép"}else{"Chọn ghép"})).clicked(){if selected{self.merge_ids.retain(|id|id!=&h.id);}else if self.merge_ids.len()<100{self.merge_ids.push(h.id.clone());}}
                     if ui.button("Mở audio").clicked(){self.open_audio(h.path.clone());self.page=Page::Studio;}
                     if ui.button("Dùng lại văn bản").clicked(){self.text=h.text.clone();self.page=Page::Studio;}
-                    if ui.button("Xóa").clicked()&&Self::confirm("Xóa audio","Xóa bản ghi và file WAV?"){
+                    if ui.add_enabled(!self.busy(),egui::Button::new("Xóa")).clicked()&&Self::confirm("Xóa audio","Xóa bản ghi và file WAV?"){
                         if self.current.as_ref()==Some(&h.path){self.player.stop();self.current=None;}
-                        match self.library.delete_history(&h.id){Ok(())=>self.history=self.library.history().unwrap_or_default(),Err(e)=>self.notice=e.to_string()}
+                        match self.library.delete_history(&h.id){Ok(())=>{self.history=self.library.history().unwrap_or_default();self.merge_ids.retain(|id|id!=&h.id);},Err(e)=>self.notice=e.to_string()}
                     }
                 });
             });
@@ -357,7 +384,7 @@ impl eframe::App for App{
         });
         egui::CentralPanel::default().show(ctx,|ui|{
             egui::ScrollArea::vertical().id_salt("main-page").show(ui,|ui|match self.page{
-                Page::Studio=>self.studio(ui,ctx),Page::Voices=>self.voices_page(ui),Page::History=>self.history_page(ui),Page::Gpu=>self.gpu_page(ui,ctx)
+                Page::Studio=>self.studio(ui,ctx),Page::Voices=>self.voices_page(ui),Page::History=>self.history_page(ui,ctx),Page::Gpu=>self.gpu_page(ui,ctx)
             });
         });
         if self.busy()||self.player.active()||self.recording.is_some(){ctx.request_repaint_after(Duration::from_millis(80));}

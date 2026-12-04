@@ -53,9 +53,45 @@ pub fn export_mp3(source:&Path,target:&Path)->Result<()>{
     temp.persist(target)?;
     Ok(())
 }
+pub fn merge_wav(sources:&[std::path::PathBuf],target:&Path,gap_ms:u32)->Result<()>{
+    if sources.len()<2||sources.len()>100||gap_ms>5000{bail!("Select 2–100 WAV files and a valid gap");}
+    let first=hound::WavReader::open(&sources[0])?.spec();
+    if first.channels==0||first.sample_rate==0||first.sample_format!=hound::SampleFormat::Int||first.bits_per_sample!=16{bail!("Expected PCM16 WAV");}
+    let mut total=0u64;
+    for p in sources{
+        let r=hound::WavReader::open(p)?;
+        if r.spec()!=first{bail!("WAV formats differ; regenerate with the same engine sample rate");}
+        total=total.checked_add(r.len() as u64).context("WAV size overflow")?;
+    }
+    let gap=first.sample_rate as u64*gap_ms as u64/1000*first.channels as u64;
+    total=total.checked_add(gap*(sources.len() as u64-1)).context("WAV size overflow")?;
+    if total>1_000_000_000{bail!("Merged WAV exceeds size limit");}
+    let mut tmp=tempfile::NamedTempFile::new_in(target.parent().context("Missing output directory")?)?;
+    {
+        let mut writer=hound::WavWriter::new(std::io::BufWriter::new(tmp.as_file_mut()),first)?;
+        for (i,p) in sources.iter().enumerate(){
+            if i>0{for _ in 0..gap{writer.write_sample(0i16)?;}}
+            let mut reader=hound::WavReader::open(p)?;
+            for sample in reader.samples::<i16>(){writer.write_sample(sample?)?;}
+        }
+        writer.finalize()?;
+    }
+    tmp.as_file().sync_all()?;
+    tmp.persist_noclobber(target)?;
+    Ok(())
+}
 #[cfg(test)]
 mod tests{
     use super::*;
     #[test]fn srt_strips_cues(){let d=tempfile::tempdir().unwrap();let p=d.path().join("a.srt");fs::write(&p,"1\r\n00:00:00,000 --> 00:00:02,000\r\nXin chào\r\n\r\n2\r\n00:00:02,000 --> 00:00:04,000\r\nTạm biệt").unwrap();assert_eq!(import_text(&p).unwrap(),"Xin chào\n\nTạm biệt");}
+    #[test]fn merge_keeps_order_and_gap(){
+        let d=tempfile::tempdir().unwrap();
+        let spec=hound::WavSpec{channels:1,sample_rate:8000,bits_per_sample:16,sample_format:hound::SampleFormat::Int};
+        let mut paths=vec![];
+        for i in 1..=2i16{let p=d.path().join(format!("{i}.wav"));let mut w=hound::WavWriter::create(&p,spec).unwrap();w.write_sample(i).unwrap();w.finalize().unwrap();paths.push(p);}
+        let out=d.path().join("merged.wav");merge_wav(&paths,&out,1).unwrap();
+        let samples=hound::WavReader::open(out).unwrap().samples::<i16>().collect::<hound::Result<Vec<_>>>().unwrap();
+        assert_eq!(samples,vec![1,0,0,0,0,0,0,0,0,2]);
+    }
     #[test]fn settings_roundtrip(){let d=tempfile::tempdir().unwrap();let p=d.path().join("settings.json");let s=Settings{speed:1.3,..Default::default()};s.save(&p).unwrap();assert_eq!(Settings::load(&p).speed,1.3);}
 }

@@ -36,6 +36,7 @@ impl Player {
         self.sink=Some(sink); self.stream=Some(stream);
         Ok(())
     }
+    pub fn pause(&self){if let Some(s)=&self.sink{s.pause();}}
     pub fn toggle(&self) { if let Some(s)=&self.sink { if s.is_paused(){s.play()}else{s.pause()} } }
     pub fn ended(&self)->bool {self.sink.as_ref().map_or(true,|s|s.empty())}
     pub fn seek(&self,sec:f32) {if let Some(s)=&self.sink {let _=s.try_seek(Duration::from_secs_f32(sec.max(0.0)));}}

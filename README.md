@@ -44,3 +44,5 @@ The native app supports TXT/SRT text extraction (not timestamp-aligned synthesis
 Microphone recording uses native CPAL, explicit start confirmation, a 30-second maximum and a local temporary WAV. Leaving the library cancels recording. WAV references are checked for duration and silence. Other imported audio formats still receive basic size/extension checks only. Studio can synthesize one selected paragraph separated by blank lines; it does not yet implement a full segment timeline or merging.
 
 Numbered fixed voice slots voice_1 through voice_8 support authorized local imports, preview playback and provenance/permission metadata. See data/voices/manifest.json. No third-party audio is bundled. MP3, WAV, FLAC, OGG are checked for duration and signal; M4A must be converted first. Fixed slots use the reference voice prompt instead of a generic voice design.
+
+History supports selecting 2–100 compatible PCM16 WAV outputs, reordering them and merging with adjustable silence. This runs on the local CPU with no GPU allocation; original clips are retained. The resulting file is saved as a new history record. Full timestamp-aligned timelines remain future work.
