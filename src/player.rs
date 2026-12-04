@@ -2,6 +2,18 @@ use anyhow::Result;
 use rodio::{Decoder, OutputStream, Sink};
 use std::{fs::File, io::BufReader, path::Path, time::Duration};
 
+pub struct Preview{sink:Option<Sink>,stream:Option<OutputStream>}
+impl Preview{
+    pub fn new()->Self{Self{sink:None,stream:None}}
+    pub fn play(&mut self,path:&Path,volume:f32)->Result<()>{
+        self.stop();
+        let decoder=Decoder::new(BufReader::new(File::open(path)?))?;
+        let (stream,handle)=OutputStream::try_default()?;
+        let sink=Sink::try_new(&handle)?;sink.set_volume(volume.clamp(0.0,1.0));sink.append(decoder);
+        self.sink=Some(sink);self.stream=Some(stream);Ok(())
+    }
+    pub fn stop(&mut self){if let Some(s)=self.sink.take(){s.stop();}self.stream=None;}
+}
 pub struct Player { sink: Option<Sink>, stream: Option<OutputStream>, pub peaks: Vec<f32>, pub duration: f32 }
 impl Player {
     pub fn new()->Self {Self{sink:None,stream:None,peaks:Vec::new(),duration:0.0}}

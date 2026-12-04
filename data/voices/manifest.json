@@ -1,0 +1,62 @@
+{
+  "schema": 1,
+  "description": "Empty numbered slots for authorized recordings; audio assets not bundled.",
+  "slots": [
+    {
+      "id": "voice_1",
+      "preferred_filename": "voice_1.mp3",
+      "status": "empty",
+      "provenance": null,
+      "permission": null
+    },
+    {
+      "id": "voice_2",
+      "preferred_filename": "voice_2.mp3",
+      "status": "empty",
+      "provenance": null,
+      "permission": null
+    },
+    {
+      "id": "voice_3",
+      "preferred_filename": "voice_3.mp3",
+      "status": "empty",
+      "provenance": null,
+      "permission": null
+    },
+    {
+      "id": "voice_4",
+      "preferred_filename": "voice_4.mp3",
+      "status": "empty",
+      "provenance": null,
+      "permission": null
+    },
+    {
+      "id": "voice_5",
+      "preferred_filename": "voice_5.mp3",
+      "status": "empty",
+      "provenance": null,
+      "permission": null
+    },
+    {
+      "id": "voice_6",
+      "preferred_filename": "voice_6.mp3",
+      "status": "empty",
+      "provenance": null,
+      "permission": null
+    },
+    {
+      "id": "voice_7",
+      "preferred_filename": "voice_7.mp3",
+      "status": "empty",
+      "provenance": null,
+      "permission": null
+    },
+    {
+      "id": "voice_8",
+      "preferred_filename": "voice_8.mp3",
+      "status": "empty",
+      "provenance": null,
+      "permission": null
+    }
+  ]
+}

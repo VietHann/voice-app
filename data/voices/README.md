@@ -1,0 +1,3 @@
+# Numbered voice slots
+
+The source repository intentionally contains no third-party audio. The manifest reserves voice_1 through voice_8. The native UI imports authorized audio into local application data (VoiceStudio/voices) with fixed names, retains the real audio extension and records provenance and permission in SQLite. MP3 files retain the requested voice_N.mp3 filename. WAV, FLAC and OGG are also supported. No audio is silently downloaded or uploaded to GitHub. A public repository is not evidence of consent or redistribution rights. Only add samples you own or have explicit permission to synthesize; public redistribution requires separate permission.

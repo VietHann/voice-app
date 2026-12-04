@@ -2,7 +2,11 @@ __pycache__/
 *.py[cod]
 .venv/
 .env
-data/
+/data/*
+!/data/voices/
+/data/voices/*
+!/data/voices/README.md
+!/data/voices/manifest.json
 *.wav
 *.mp3
 *.flac

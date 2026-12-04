@@ -16,3 +16,5 @@
 No release publishing until native and live GPU validation pass. CI must not allocate GPU.
 
 - [x] Implement explicit native microphone capture (30 s), WAV reference duration/silence checks and selected-paragraph generation; CI/live checks pending.
+
+- [x] Implement eight numbered reference-based preset slots, local preview, provenance/permission metadata and decoded MP3/FLAC/OGG checks; no bundled third-party recordings; live and CI verification pending.
