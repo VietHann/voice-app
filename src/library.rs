@@ -49,6 +49,11 @@ impl Library {
         }
         Ok(())
     }
+    pub fn rename_voice(&self,id:&str,name:&str)->Result<()> {
+        if name.trim().is_empty()||name.chars().count()>100{bail!("Voice name must contain 1–100 characters");}
+        self.db.execute("UPDATE voices SET name=? WHERE id=?",params![name.trim(),id])?;
+        Ok(())
+    }
     pub fn delete_voice(&self,id:&str)->Result<()> {self.delete("voices",id)}
     pub fn delete_history(&self,id:&str)->Result<()> {self.delete("history",id)}
     pub fn add_history(&self,text:&str,voice:&str,path:&Path)->Result<()> {

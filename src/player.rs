@@ -29,5 +29,6 @@ impl Player {
     pub fn seek(&self,sec:f32) {if let Some(s)=&self.sink {let _=s.try_seek(Duration::from_secs_f32(sec.max(0.0)));}}
     pub fn position(&self)->f32 {self.sink.as_ref().map_or(0.0,|s|s.get_pos().as_secs_f32())}
     pub fn active(&self)->bool {self.sink.as_ref().is_some_and(|s|!s.is_paused()&&!s.empty())}
+    pub fn set_volume(&self,v:f32) {if let Some(s)=&self.sink{s.set_volume(v.clamp(0.0,1.0));}}
     pub fn stop(&mut self) { if let Some(s)=self.sink.take(){s.stop();} self.stream=None; self.peaks.clear();self.duration=0.0; }
 }

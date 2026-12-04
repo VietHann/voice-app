@@ -90,7 +90,11 @@ def synthesize_request():
         if not audio.size or not np.isfinite(audio).all():
             raise RuntimeError("Invalid generated waveform")
         sf.write(str(output), np.clip(audio, -1, 1), SR, subtype="PCM_16")
-        print("VOICE_JOB_OK", json.dumps({"seconds":len(audio)/SR,"elapsed":time.monotonic()-start}))
+        elapsed = time.monotonic() - start
+        duration = len(audio) / SR
+        print("VOICE_JOB_OK", json.dumps({"seconds":duration,"elapsed":elapsed,"rtf":elapsed/duration,
+                                        "vram_allocated_mb":round(torch.cuda.memory_allocated()/1024**2,1),
+                                        "vram_reserved_mb":round(torch.cuda.memory_reserved()/1024**2,1)}))
     finally:
         request_file.unlink(missing_ok=True)
         for suffix in (".wav", ".mp3", ".flac", ".m4a", ".ogg"):

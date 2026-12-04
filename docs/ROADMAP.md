@@ -1,18 +1,16 @@
 # Native development checklist
+- [x] Rust native GUI, SQLite, WAV playback, waveform and export
+- [x] Manual T4 lifecycle, Python engine, authenticated CLI
+- [x] Native CI passed on Ubuntu and Windows at cadbf55
+- [x] Implement settings persistence, voice rename/search, history search
+- [x] Implement TXT/SRT import (text only), volume and optional FFmpeg MP3 export
+- [x] Implement on-demand GPU metrics, cache clearing and RTF/E2E logging
+- [ ] Validate new changes in native CI
+- [ ] Live T4 test, actual cold/warm benchmarks and audio quality evaluation
+- [ ] Fixed preset voice identities and preview clips
+- [ ] Microphone recording and reference audio validation beyond format/size
+- [ ] Long-form segment editor, timestamp-aligned SRT synthesis
+- [ ] Safe expired-runtime recovery, remote cancellation, detailed stages
+- [ ] Accessibility, responsive polish and native installers
 
-## Current implementation
-- [x] Native desktop entrypoint using Rust and egui
-- [x] Manual T4 allocation, owned runtime marker, stop and reconnect
-- [x] Embedded Python model engine, no public tunnel
-- [x] SQLite voice library and generation history
-- [x] WAV playback, waveform, seek and export
-- [x] Background CLI worker with command timeouts
-- [ ] Verify native compilation on Ubuntu and Windows
-- [ ] Live test with an explicitly enabled T4 (requires account and CU)
-- [ ] Benchmark cold start, warm inference, transfer time, VRAM and RTF
-- [ ] Stable synthetic preset identities and preview clips
-- [ ] Recording, MP3 export, audio validation and long-form segment editor
-- [ ] Expired session recovery, cancellation and detailed progress reporting
-- [ ] Accessibility, responsive layout and installation packages
-
-No release publishing until the live GPU and native validation gates pass. CI does not create Colab sessions.
+No release publishing until native and live GPU validation pass. CI must not allocate GPU.

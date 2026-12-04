@@ -105,6 +105,18 @@ impl Cloud {
             None => Ok("GPU OFF".into()),
         }
     }
+    pub fn metrics(&self) -> Result<String> {
+        let s=self.session()?.ok_or_else(||anyhow!("GPU is off"))?;
+        self.exec(&s, r#"import subprocess
+print(subprocess.check_output(['nvidia-smi','--query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu','--format=csv'],text=True))
+print('Engine ready:', globals().get('VOICE_ENGINE_VERSION') == '2' and globals().get('MODEL') is not None)
+print('Cached voice prompts:', len(globals().get('PROMPTS', {})))
+"#,90)
+    }
+    pub fn clear_cache(&self)->Result<String>{
+        let s=self.session()?.ok_or_else(||anyhow!("GPU is off"))?;
+        self.exec(&s,"globals().get('PROMPTS', {}).clear()\nimport torch\ntorch.cuda.empty_cache()\nprint('Voice prompt cache cleared')\n",90)
+    }
     pub fn usage(&self) -> Result<String> { self.run(&["usage"], 90) }
     pub fn generate(&self, mut request: Request, reference: Option<PathBuf>) -> Result<(PathBuf, String)> {
         let s = self.session()?.ok_or_else(|| anyhow!("GPU is off"))?;
@@ -113,6 +125,7 @@ impl Cloud {
         let out_dir = self.root.join("outputs");
         fs::create_dir_all(&out_dir)?;
         let target = out_dir.join(format!("synthetic-{}.wav", Uuid::new_v4()));
+        let started=std::time::Instant::now();
         let result = (|| -> Result<(PathBuf, String)> {
             if request.voice == "custom" {
                 if !request.consent { bail!("Voice permission required"); }
@@ -130,7 +143,7 @@ impl Cloud {
             self.call(&s, "download", &[&format!("{REMOTE}/output.wav"), path_str(&target)?], 300)?;
             let wav = hound::WavReader::open(&target)?;
             if wav.duration() == 0 { bail!("Empty WAV"); }
-            Ok((target.clone(), log))
+            Ok((target.clone(), format!("{log}\nEnd-to-end: {:.2} s (upload + generation + download)",started.elapsed().as_secs_f64())))
         })();
         // No untrusted text is interpolated into executable Python.
         let _ = self.exec(&s, "from pathlib import Path\nfor name in ('request.json','reference.wav','reference.mp3','reference.flac','reference.m4a','reference.ogg','output.wav'):\n    (Path('/content/voice-studio') / name).unlink(missing_ok=True)\n", 60);

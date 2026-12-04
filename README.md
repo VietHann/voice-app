@@ -37,3 +37,6 @@ python -m unittest discover -s tests
 Rust tests do not allocate GPU. The old Python desktop modules remain as a reference only; they are not required by the new GUI. Do not run both UIs concurrently against the same data directory. Live T4 inference, compilation, audio playback and packaging still require verification. Presets are synthetic design profiles, not fixed voice identities or verified Vietnamese regional accents. MP3 export, recording, fixed voice previews, recovery UX and installer packages remain future work.
 
 If an interrupted provisioning left a marker, inspect `colab sessions` first. Stop only the app's named runtime with `colab stop -s NAME`. If confirmed absent, remove the app's local session.json marker to permit a new explicit allocation. Never delete a marker for a live runtime.
+
+### Audio tools
+The native app supports TXT/SRT text extraction (not timestamp-aligned synthesis), volume control, WAV and optional MP3 export via an installed FFmpeg binary, voice rename/search, history search, persisted preferences, on-demand GPU metrics, and prompt-cache clearing. Install FFmpeg separately for MP3. Generation logs include inference RTF and end-to-end transfer time. These new paths need CI and live validation.
