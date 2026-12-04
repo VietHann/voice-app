@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=Voice Studio
+Comment=Native AI voice synthesis studio
+Exec=voice-studio
+Icon=voice-studio
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;
+Keywords=Voice;TTS;OmniVoice;Colab;

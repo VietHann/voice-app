@@ -24,3 +24,5 @@ No release publishing until native and live GPU validation pass. CI must not all
 - [x] Shared native design tokens, navigation shortcuts, reduced motion, empty-state guidance and GPU status transition; visual/CI validation pending.
 
 - [x] Implement in-memory queue, pause/resume, pending-job removal, elapsed status and conservative expired-session marker recovery; new CI pending.
+
+- [x] Add native icon, Linux desktop entry, Ubuntu 24.04 DEB script and manual package preview workflow; package install validation pending; Windows artifact UI-only.

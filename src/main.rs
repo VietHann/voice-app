@@ -6,6 +6,7 @@ mod media;
 mod recording;
 mod reference;
 mod theme;
+mod icon;
 
 use anyhow::{Context, Result};
 use cloud::{Cloud, Request};
@@ -446,7 +447,7 @@ fn run()->Result<()>{
     }
     let lock=fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(root.join("rust-app.lock"))?;
     lock.try_lock_exclusive().context("Voice Studio is already running")?;
-    let opts=eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1080.0,760.0]).with_min_inner_size([760.0,560.0]),..Default::default()};
+    let opts=eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_icon(icon::app_icon()).with_inner_size([1080.0,760.0]).with_min_inner_size([760.0,560.0]),..Default::default()};
     eframe::run_native("Voice Studio",opts,Box::new(move|cc|{
         Ok(Box::new(App::new(&cc.egui_ctx,root,lock).map_err(|e|std::io::Error::other(e.to_string()))?))
     })).map_err(|e|anyhow::anyhow!("{e}"))
