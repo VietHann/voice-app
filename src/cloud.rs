@@ -85,7 +85,7 @@ impl Cloud {
         // Check GPU before loading anything; never silently use another accelerator.
         let check = self.exec(&s, "import torch\nassert torch.cuda.is_available() and 'T4' in torch.cuda.get_device_name(0), 'Expected T4'\nprint('VOICE_T4_OK')\n", 120)?;
         if !check.contains("VOICE_T4_OK") { bail!("T4 was not confirmed; stop the runtime"); }
-        let probe = self.exec(&s, "print('VOICE_ALREADY_READY' if globals().get('VOICE_ENGINE_VERSION') == '2' and globals().get('MODEL') is not None else 'VOICE_NEEDS_LOAD')\n", 90)?;
+        let probe = self.exec(&s, "print('VOICE_ALREADY_READY' if globals().get('VOICE_ENGINE_VERSION') == '3' and globals().get('MODEL') is not None else 'VOICE_NEEDS_LOAD')\n", 90)?;
         if probe.lines().any(|l| l.trim() == "VOICE_ALREADY_READY") { return Ok("T4 • OmniVoice already loaded".into()); }
         self.call(&s, "install", &["omnivoice", "soundfile"], 1200)?;
         let result = self.exec(&s, ENGINE, 1200)?;
@@ -109,7 +109,7 @@ impl Cloud {
         let s=self.session()?.ok_or_else(||anyhow!("GPU is off"))?;
         self.exec(&s, r#"import subprocess
 print(subprocess.check_output(['nvidia-smi','--query-gpu=name,memory.used,memory.total,utilization.gpu,temperature.gpu','--format=csv'],text=True))
-print('Engine ready:', globals().get('VOICE_ENGINE_VERSION') == '2' and globals().get('MODEL') is not None)
+print('Engine ready:', globals().get('VOICE_ENGINE_VERSION') == '3' and globals().get('MODEL') is not None)
 print('Cached voice prompts:', len(globals().get('PROMPTS', {})))
 "#,90)
     }

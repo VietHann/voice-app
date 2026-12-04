@@ -1,4 +1,4 @@
-"""Executed inside a dedicated Colab kernel; never exposes a public port."""
+"""Shared OmniVoice engine; Colab kernel or private local worker."""
 import hashlib
 import inspect
 import json
@@ -24,8 +24,9 @@ if not hasattr(tf, "AutoFeatureExtractor"):
 
 from omnivoice import OmniVoice, OmniVoiceGenerationConfig
 
-ROOT = Path("/content/voice-studio")
-ROOT.mkdir(exist_ok=True)
+LOCAL_ROOT = globals().get("VOICE_STUDIO_LOCAL_ROOT")
+ROOT = Path(LOCAL_ROOT) if LOCAL_ROOT else Path("/content/voice-studio")
+ROOT.mkdir(parents=True, exist_ok=True)
 PRESETS = {
     "female-soft": "female, young adult, moderate pitch",
     "female-bright": "female, young adult, high pitch",
@@ -34,7 +35,7 @@ PRESETS = {
 }
 if not torch.cuda.is_available():
     raise RuntimeError("CUDA GPU unavailable; refusing CPU fallback")
-if "T4" not in torch.cuda.get_device_name(0):
+if not LOCAL_ROOT and "T4" not in torch.cuda.get_device_name(0):
     raise RuntimeError("Expected NVIDIA T4; stop the runtime")
 if globals().get("MODEL") is not None:
     del MODEL
@@ -100,5 +101,5 @@ def synthesize_request():
         for suffix in (".wav", ".mp3", ".flac", ".m4a", ".ogg"):
             (ROOT / ("reference" + suffix)).unlink(missing_ok=True)
 
-VOICE_ENGINE_VERSION = "2"
+VOICE_ENGINE_VERSION = "3"
 print("VOICE_MODEL_READY", torch.cuda.get_device_name(0))

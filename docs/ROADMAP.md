@@ -26,3 +26,5 @@ No release publishing until native and live GPU validation pass. CI must not all
 - [x] Implement in-memory queue, pause/resume, pending-job removal, elapsed status and conservative expired-session marker recovery; new CI pending.
 
 - [x] Add native icon, Linux desktop entry, Ubuntu 24.04 DEB script and manual package preview workflow; package install validation pending; Windows artifact UI-only.
+
+- [x] Implement optional local NVIDIA CUDA worker with private stdin/stdout IPC, shared Python engine and Rust routing; live CUDA tests pending.
