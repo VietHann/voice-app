@@ -6,6 +6,7 @@ description = "Native Rust desktop studio with a private OmniVoice Colab engine"
 
 [dependencies]
 anyhow = "1"
+cpal = "0.15"
 dirs = "6"
 eframe = { version = "0.31.1", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 fs2 = "0.4"

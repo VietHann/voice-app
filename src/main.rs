@@ -3,6 +3,8 @@ mod cloud;
 mod library;
 mod player;
 mod media;
+mod recording;
+mod reference;
 
 use anyhow::{Context, Result};
 use cloud::{Cloud, Request};
@@ -26,6 +28,7 @@ struct App {
     voice_name: String, transcript: String, reference: Option<PathBuf>, consent: bool,
     close_after_stop: bool, allow_close: bool,
     settings_path: PathBuf, volume:f32, voice_filter:String, history_filter:String, rename_id:Option<String>, rename_name:String,
+    recording:Option<recording::Recording>, recorded:Option<tempfile::NamedTempFile>, segment_index:usize, segment_only:bool,
 }
 impl App {
     fn new(ctx:&egui::Context, root:PathBuf, lock:fs::File)->Result<Self>{
@@ -55,7 +58,7 @@ impl App {
         Ok(Self{cloud:Cloud::new(root),library,voices,history,_lock:lock,ready:false,page:Page::Studio,
             text:String::new(),selected,speed:settings.speed,steps:settings.steps,player:Player::new(),current:None,
             notice:"Bật T4 khi cần tạo âm thanh. Không tự khởi tạo GPU.".into(),log:String::new(),rx:None,task:String::new(),
-            voice_name:String::new(),transcript:String::new(),reference:None,consent:false,close_after_stop:false,allow_close:false,settings_path,volume:settings.volume,voice_filter:String::new(),history_filter:String::new(),rename_id:None,rename_name:String::new()})
+            voice_name:String::new(),transcript:String::new(),reference:None,consent:false,close_after_stop:false,allow_close:false,settings_path,volume:settings.volume,voice_filter:String::new(),history_filter:String::new(),rename_id:None,rename_name:String::new(),recording:None,recorded:None,segment_index:0,segment_only:false})
     }
     fn busy(&self)->bool{self.rx.is_some()}
     fn owned(&self)->bool{!matches!(self.cloud.session(),Ok(None))}
@@ -88,7 +91,8 @@ impl App {
             .or_else(||self.voices.iter().find(|v|v.id==self.selected).map(|v|v.name.clone())).unwrap_or("Tự động".into())
     }
     fn generate(&mut self,ctx:&egui::Context){
-        let text=self.text.trim().to_owned();
+        let parts=self.text.split("\n\n").map(str::trim).filter(|s|!s.is_empty()).collect::<Vec<_>>();
+        let text=if self.segment_only{parts.get(self.segment_index).copied().unwrap_or("").to_owned()}else{self.text.trim().to_owned()};
         if !self.ready||text.is_empty()||text.chars().count()>12000{return}
         let label=self.selected_name();
         let v=self.voices.iter().find(|v|v.id==self.selected).cloned();
@@ -151,7 +155,10 @@ impl App {
             });
             ui.add(egui::Slider::new(&mut self.speed,0.5..=2.0).step_by(0.1).text("Tốc độ"));
         });
-        let valid=self.ready&&!self.busy()&&!self.text.trim().is_empty()&&self.text.chars().count()<=12000;
+        let segments=self.text.split("\n\n").map(str::trim).filter(|s|!s.is_empty()).collect::<Vec<_>>();
+        ui.horizontal_wrapped(|ui|{ui.checkbox(&mut self.segment_only,"Chỉ tạo đoạn đã chọn");
+            if !segments.is_empty(){self.segment_index=self.segment_index.min(segments.len()-1);egui::ComboBox::from_id_salt("segment").selected_text(format!("Đoạn {} / {}",self.segment_index+1,segments.len())).show_ui(ui,|ui|{for (i,s) in segments.iter().enumerate(){ui.selectable_value(&mut self.segment_index,i,format!("{} · {}",i+1,s.chars().take(45).collect::<String>()));}});}});
+        let valid=self.ready&&!self.busy()&&!self.text.trim().is_empty()&&(if self.segment_only{segments.get(self.segment_index).is_some_and(|s|s.chars().count()<=12000)}else{self.text.chars().count()<=12000});
         if ui.add_enabled(valid,egui::Button::new(RichText::new("Tạo giọng nói").strong().color(Color32::WHITE)).fill(Color32::from_rgb(105,76,190)).min_size(Vec2::new(180.0,40.0))).clicked(){self.generate(ctx);}
         ui.separator();
         ui.label(RichText::new("Âm thanh đầu ra").strong());
@@ -187,6 +194,12 @@ impl App {
             }
         });
     }
+    fn finish_recording(&mut self){
+        if let Some(r)=self.recording.take(){
+            let result=(||->Result<tempfile::NamedTempFile>{let tmp=tempfile::Builder::new().suffix(".wav").tempfile()?;r.finish(tmp.path())?;reference::validate_wav(tmp.path())?;Ok(tmp)})();
+            match result{Ok(tmp)=>{self.reference=Some(tmp.path().into());self.recorded=Some(tmp);self.notice="Bản ghi đã sẵn sàng; kiểm tra quyền trước khi lưu.".into();},Err(e)=>self.notice=e.to_string()}
+        }
+    }
     fn voices_page(&mut self,ui:&mut egui::Ui){
         ui.heading("Thư viện giọng nói");
         ui.label("Preset là mô tả giọng tổng hợp, chưa phải danh tính giọng cố định.");
@@ -195,14 +208,22 @@ impl App {
         ui.label(RichText::new("Thêm giọng của bạn").strong());
         ui.text_edit_singleline(&mut self.voice_name);
         ui.label("Tên giọng");
-        if ui.button("Chọn bản ghi").clicked(){self.reference=rfd::FileDialog::new().add_filter("Audio",&["wav","mp3","flac","m4a","ogg"]).pick_file();self.consent=false;}
+        if ui.add_enabled(self.recording.is_none(),egui::Button::new("Chọn bản ghi")).clicked(){self.reference=rfd::FileDialog::new().add_filter("Audio",&["wav","mp3","flac","m4a","ogg"]).pick_file();self.recorded=None;self.consent=false;}
+        if self.recording.is_some(){
+            let r=self.recording.as_ref().unwrap();ui.colored_label(Color32::LIGHT_RED,format!("Đang thu âm • {:.1} / 30 s",r.seconds()));
+            if ui.button("Dừng và giữ bản ghi").clicked()||r.full()||r.failed(){self.finish_recording();}
+            else if ui.button("Hủy bản ghi").clicked(){self.recording=None;}
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }else if ui.add_enabled(!self.busy(),egui::Button::new("Thu âm giọng của tôi")).clicked()&&Self::confirm("Microphone","Bắt đầu thu âm giọng của chính bạn, tối đa 30 giây?"){
+            match recording::Recording::start(){Ok(r)=>{self.recording=Some(r);self.reference=None;self.recorded=None;self.consent=false;},Err(e)=>self.notice=e.to_string()}
+        }
         if let Some(p)=&self.reference{ui.label(p.file_name().unwrap_or_default().to_string_lossy());}
         ui.add(egui::TextEdit::singleline(&mut self.transcript).hint_text("Transcript audio (không bắt buộc)"));
         ui.checkbox(&mut self.consent,"Tôi là chủ giọng hoặc được chủ giọng cho phép sử dụng.");
         if ui.add_enabled(!self.busy()&&self.consent&&self.reference.is_some()&&!self.voice_name.trim().is_empty(),egui::Button::new("Lưu giọng")).clicked(){
             if let Some(p)=&self.reference{
                 match self.library.add_voice(&self.voice_name,p,&self.transcript,self.consent){
-                    Ok(())=>{self.voices=self.library.voices().unwrap_or_default();self.voice_name.clear();self.transcript.clear();self.reference=None;self.consent=false;self.notice="Đã lưu giọng cục bộ.".into();}
+                    Ok(())=>{self.voices=self.library.voices().unwrap_or_default();self.voice_name.clear();self.transcript.clear();self.reference=None;self.recorded=None;self.consent=false;self.notice="Đã lưu giọng cục bộ.".into();}
                     Err(e)=>self.notice=e.to_string()
                 }
             }
@@ -268,6 +289,7 @@ impl eframe::App for App{
     }
     fn update(&mut self,ctx:&egui::Context,_:&mut eframe::Frame){
         self.poll(ctx);
+        if self.page!=Page::Voices&&self.recording.is_some(){self.recording=None;self.notice="Đã hủy ghi âm khi rời thư viện.".into();}
         if ctx.input(|i|i.viewport().close_requested())&&!self.allow_close{
             if self.busy(){ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);self.notice="Tác vụ đang chạy; chưa thể đóng an toàn.".into();}
             else if self.owned(){
@@ -304,7 +326,7 @@ impl eframe::App for App{
                 Page::Studio=>self.studio(ui,ctx),Page::Voices=>self.voices_page(ui),Page::History=>self.history_page(ui),Page::Gpu=>self.gpu_page(ui,ctx)
             });
         });
-        if self.busy()||self.player.active(){ctx.request_repaint_after(Duration::from_millis(80));}
+        if self.busy()||self.player.active()||self.recording.is_some(){ctx.request_repaint_after(Duration::from_millis(80));}
     }
 }
 fn run()->Result<()>{

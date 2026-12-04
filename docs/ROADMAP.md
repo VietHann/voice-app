@@ -14,3 +14,5 @@
 - [ ] Accessibility, responsive polish and native installers
 
 No release publishing until native and live GPU validation pass. CI must not allocate GPU.
+
+- [x] Implement explicit native microphone capture (30 s), WAV reference duration/silence checks and selected-paragraph generation; CI/live checks pending.

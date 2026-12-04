@@ -26,6 +26,7 @@ impl Library {
     pub fn add_voice(&self, name:&str, source:&Path, transcript:&str, consent:bool) -> Result<()> {
         if !consent || name.trim().is_empty() { bail!("Name and explicit voice permission required"); }
         let suffix=audio_suffix(source)?;
+        if suffix==".wav"{crate::reference::validate_wav(source)?;}
         let id=Uuid::new_v4().simple().to_string();
         let path=self.root.join("voices").join(format!("{id}{suffix}"));
         fs::copy(source,&path)?;
@@ -72,7 +73,8 @@ mod tests {
     #[test] fn library_checks_consent_and_persists() {
         let t=tempfile::tempdir().unwrap();
         let source=t.path().join("test.wav");
-        fs::write(&source,b"fixture").unwrap();
+        let mut w=hound::WavWriter::create(&source,hound::WavSpec{channels:1,sample_rate:8000,bits_per_sample:16,sample_format:hound::SampleFormat::Int}).unwrap();
+        for i in 0..8000{w.write_sample(if i%2==0{1000i16}else{-1000i16}).unwrap();}w.finalize().unwrap();
         let lib=Library::open(t.path()).unwrap();
         assert!(lib.add_voice("A",&source,"",false).is_err());
         lib.add_voice("A",&source,"",true).unwrap();

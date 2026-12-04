@@ -40,3 +40,5 @@ If an interrupted provisioning left a marker, inspect `colab sessions` first. St
 
 ### Audio tools
 The native app supports TXT/SRT text extraction (not timestamp-aligned synthesis), volume control, WAV and optional MP3 export via an installed FFmpeg binary, voice rename/search, history search, persisted preferences, on-demand GPU metrics, and prompt-cache clearing. Install FFmpeg separately for MP3. Generation logs include inference RTF and end-to-end transfer time. These new paths need CI and live validation.
+
+Microphone recording uses native CPAL, explicit start confirmation, a 30-second maximum and a local temporary WAV. Leaving the library cancels recording. WAV references are checked for duration and silence. Other imported audio formats still receive basic size/extension checks only. Studio can synthesize one selected paragraph separated by blank lines; it does not yet implement a full segment timeline or merging.
