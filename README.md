@@ -1,30 +1,39 @@
-# Voice Studio — development preview
+# Voice Studio — Rust native desktop
 
-Vietnamese text-to-speech with OmniVoice on Google Colab. The GPU is OFF by default. A runtime is provisioned only when explicitly requested, always T4 in the initial release. No automatic upgrade or public tunnel.
+Vietnamese text-to-speech / consent-based voice cloning with a persistent Python OmniVoice model in Google Colab.
 
-## Run from source (Ubuntu)
+## Architecture
+- **Desktop:** Rust + egui/eframe, native OpenGL window (no React, WebView, Electron, or local Python GUI).
+- **Local audio:** Rodio playback, Hound WAV validation/waveform, SQLite.
+- **Remote engine:** Python / PyTorch / OmniVoice FP16 in the authenticated Colab kernel; engine source is embedded into the Rust binary.
+- **Transport:** official Colab CLI, named runtime, no public HTTP server. Only explicit GPU On allocates T4; no auto-upgrade. After restart, reconnect or stop the known session, never silently allocate another.
+- **Data:** local VoiceStudio directory; reference audio is only transmitted for synthesis and cleaned remotely on a best-effort basis. Use only your own voice or audio with explicit permission. Audio is synthetic; do not impersonate others.
+
+## Ubuntu 24.04 development
+
+Install Rust using the official Rust distribution, then:
 ```sh
+sudo apt update
+sudo apt install build-essential pkg-config libasound2-dev libxkbcommon-dev libgl1-mesa-dev libwayland-dev libx11-dev libxcursor-dev libxi-dev libxrandr-dev
+uv tool install google-colab-cli
+colab version
+colab usage
 git clone https://github.com/VietHann/voice-app.git
 cd voice-app
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -r requirements-desktop.txt google-colab-cli
-python -m voice_studio.app
+cargo run --release
 ```
-Complete the official Colab CLI interactive authentication in your terminal before opening the app. GUI applications need the CLI on PATH. Colab availability, eligible usage and CU consumption vary; no fixed price is assumed. The GPU switch is manual. Stop the runtime after use.
 
-## Implemented in this preview
-- PySide6 desktop prototype: Studio, voice library, history, GPU controls; dark theme.
-- Local SQLite and reference audio storage; WAV playback and export.
-- Python controller invoking official Colab CLI with argument arrays.
-- Remote persistent OmniVoice FP16 kernel and limited prompt cache; no public HTTP service.
-- Synthetic voice-design presets (not verified regional accents or persistent fixed speaker identities).
-- Use only your own recordings or those with explicit permission. Do not impersonate or deceive others.
+Authenticate with the CLI interactively in terminal as needed before enabling GPU. The CLI must be available on PATH. Use an eligible Colab account; CU prices and availability vary. This does not provide a 24/7 hosted service.
 
-## Tests
+## Tests and development status
+
 ```sh
+cargo fmt --check
+cargo test
+cargo check
 python -m unittest discover -s tests
 ```
-Unit tests use mocked Colab calls and temporary SQLite databases. They do not allocate GPU. Real T4 inference, CLI authentication, voice design quality, recovery after expired runtimes and desktop packaging still need live validation. Tauri/Rust, MP3 export, recording and waveform editor are future milestones, not implemented in this preview.
 
-If a runtime remains after an app interruption, inspect `colab sessions` and stop the app-owned session with `colab stop -s NAME`; do not stop unrelated sessions. If that session is confirmed absent, remove the app data session.json marker manually to allow a fresh allocation.
+Rust tests do not allocate GPU. The old Python desktop modules remain as a reference only; they are not required by the new GUI. Do not run both UIs concurrently against the same data directory. Live T4 inference, compilation, audio playback and packaging still require verification. Presets are synthetic design profiles, not fixed voice identities or verified Vietnamese regional accents. MP3 export, recording, fixed voice previews, recovery UX and installer packages remain future work.
+
+If an interrupted provisioning left a marker, inspect `colab sessions` first. Stop only the app's named runtime with `colab stop -s NAME`. If confirmed absent, remove the app's local session.json marker to permit a new explicit allocation. Never delete a marker for a live runtime.

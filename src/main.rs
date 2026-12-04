@@ -1,0 +1,297 @@
+#![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
+mod cloud;
+mod library;
+mod player;
+
+use anyhow::{Context, Result};
+use cloud::{Cloud, Request};
+use eframe::egui::{self, Color32, FontId, RichText, Vec2};
+use fs2::FileExt;
+use library::{History, Library, Voice};
+use player::Player;
+use std::{fs, path::PathBuf, sync::mpsc, thread, time::Duration};
+
+const ACCENT: Color32 = Color32::from_rgb(164, 142, 247);
+const PRESETS: &[(&str,&str)] = &[("auto","Tự động"),("female-soft","Nữ • âm trung"),("female-bright","Nữ • âm cao"),("male-warm","Nam • âm trầm"),("male-clear","Nam • âm trung")];
+#[derive(Clone, Copy, PartialEq)]
+enum Page { Studio, Voices, History, Gpu }
+enum Event { Started(String), Stopped(String), Info(String), Generated(PathBuf,String,String,String), Error(String) }
+
+struct App {
+    cloud: Cloud, library: Library, voices: Vec<Voice>, history: Vec<History>,
+    _lock: fs::File, ready: bool, page: Page, text: String, selected: String, speed: f32, steps: u32,
+    player: Player, current: Option<PathBuf>, notice: String, log: String,
+    rx: Option<mpsc::Receiver<Event>>, task: String,
+    voice_name: String, transcript: String, reference: Option<PathBuf>, consent: bool,
+    close_after_stop: bool, allow_close: bool,
+}
+impl App {
+    fn new(ctx:&egui::Context, root:PathBuf, lock:fs::File)->Result<Self>{
+        let mut visuals=egui::Visuals::dark();
+        visuals.panel_fill=Color32::from_rgb(16,17,20);
+        visuals.window_fill=Color32::from_rgb(24,25,31);
+        visuals.widgets.inactive.bg_fill=Color32::from_rgb(35,37,45);
+        visuals.widgets.hovered.bg_fill=Color32::from_rgb(50,47,67);
+        visuals.selection.bg_fill=Color32::from_rgb(77,61,126);
+        ctx.set_visuals(visuals);
+        ctx.style_mut(|s| {s.spacing.item_spacing=Vec2::new(10.0,10.0);s.spacing.button_padding=Vec2::new(12.0,8.0);});
+        // System font fallback for Vietnamese glyphs on Ubuntu/Windows.
+        for path in ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf","/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf","C:/Windows/Fonts/segoeui.ttf"] {
+            if let Ok(bytes)=fs::read(path) {
+                let mut fonts=egui::FontDefinitions::default();
+                fonts.font_data.insert("system-vietnamese".into(),egui::FontData::from_owned(bytes).into());
+                fonts.families.entry(egui::FontFamily::Proportional).or_default().insert(0,"system-vietnamese".into());
+                ctx.set_fonts(fonts);break;
+            }
+        }
+        let library=Library::open(&root)?;
+        let voices=library.voices()?;
+        let history=library.history()?;
+        Ok(Self{cloud:Cloud::new(root),library,voices,history,_lock:lock,ready:false,page:Page::Studio,
+            text:String::new(),selected:"auto".into(),speed:1.0,steps:32,player:Player::new(),current:None,
+            notice:"Bật T4 khi cần tạo âm thanh. Không tự khởi tạo GPU.".into(),log:String::new(),rx:None,task:String::new(),
+            voice_name:String::new(),transcript:String::new(),reference:None,consent:false,close_after_stop:false,allow_close:false})
+    }
+    fn busy(&self)->bool{self.rx.is_some()}
+    fn owned(&self)->bool{!matches!(self.cloud.session(),Ok(None))}
+    fn launch(&mut self,ctx:&egui::Context,title:&str,work:impl FnOnce(Cloud)->Result<Event>+Send+'static){
+        if self.busy(){return}
+        self.task=title.into();
+        self.notice=title.into();
+        let (tx,rx)=mpsc::channel();
+        self.rx=Some(rx);
+        let c=self.cloud.clone();let ctx=ctx.clone();
+        thread::spawn(move||{
+            let event=match work(c){Ok(e)=>e,Err(e)=>Event::Error(format!("{e:#}"))};
+            let _=tx.send(event);ctx.request_repaint();
+        });
+    }
+    fn confirm(title:&str,message:&str)->bool{
+        rfd::MessageDialog::new().set_title(title).set_description(message).set_buttons(rfd::MessageButtons::YesNo).show()==rfd::MessageDialogResult::Yes
+    }
+    fn start(&mut self,ctx:&egui::Context){
+        if !self.owned()&&!Self::confirm("Bật GPU T4","Tạo một runtime Colab T4 có thể tiêu thụ Compute Units?"){return}
+        self.ready=false;
+        self.launch(ctx,"Chuẩn bị T4 và OmniVoice…",|c|Ok(Event::Started(c.start()?)));
+    }
+    fn stop(&mut self,ctx:&egui::Context){
+        self.ready=false;
+        self.launch(ctx,"Giải phóng runtime…",|c|Ok(Event::Stopped(c.stop()?)));
+    }
+    fn selected_name(&self)->String{
+        PRESETS.iter().find(|(id,_)|*id==self.selected.as_str()).map(|(_,n)|n.to_string())
+            .or_else(||self.voices.iter().find(|v|v.id==self.selected).map(|v|v.name.clone())).unwrap_or("Tự động".into())
+    }
+    fn generate(&mut self,ctx:&egui::Context){
+        let text=self.text.trim().to_owned();
+        if !self.ready||text.is_empty()||text.chars().count()>12000{return}
+        let label=self.selected_name();
+        let v=self.voices.iter().find(|v|v.id==self.selected).cloned();
+        let reference=v.as_ref().map(|v|v.path.clone());
+        let request=Request{text:text.clone(),voice:if v.is_some(){"custom".into()}else{self.selected.clone()},steps:self.steps,speed:self.speed,
+            consent:v.is_some(),ref_text:v.map(|v|v.transcript).unwrap_or_default(),reference_suffix:None};
+        self.launch(ctx,"Đang tổng hợp giọng nói…",move|c|{let (path,log)=c.generate(request,reference)?;Ok(Event::Generated(path,log,text,label))});
+    }
+    fn open_audio(&mut self,path:PathBuf){
+        self.current=Some(path.clone());
+        if let Err(e)=self.player.load(&path){self.notice=format!("Đã lưu WAV; không thể phát: {e:#}");}
+    }
+    fn poll(&mut self,ctx:&egui::Context){
+        let event=match self.rx.as_ref().map(|r|r.try_recv()){
+            Some(Ok(e))=>e,
+            Some(Err(mpsc::TryRecvError::Disconnected))=>Event::Error("Worker disconnected".into()),
+            _=>return
+        };
+        self.rx=None;
+        match event{
+            Event::Started(log)=>{self.ready=true;self.log=log;self.notice="T4 • OmniVoice sẵn sàng".into();}
+            Event::Stopped(log)=>{self.ready=false;self.log=log;self.notice="GPU đã tắt.".into();
+                if self.close_after_stop{self.allow_close=true;ctx.send_viewport_cmd(egui::ViewportCommand::Close);}}
+            Event::Info(log)=>{self.log=log;self.notice="Đã cập nhật thông tin.".into();}
+            Event::Generated(path,log,text,label)=>{
+                self.log=log;self.notice="Đã tạo âm thanh tổng hợp.".into();
+                if let Err(e)=self.library.add_history(&text,&label,&path){self.notice=format!("Audio đã lưu nhưng lịch sử lỗi: {e:#}");}
+                if let Ok(h)=self.library.history(){self.history=h;}
+                self.open_audio(path);
+            }
+            Event::Error(e)=>{self.ready=false;self.close_after_stop=false;self.notice=format!("Lỗi: {e}");self.log=e;}
+        }
+    }
+    fn nav(&mut self,ui:&mut egui::Ui,page:Page,label:&str){
+        if ui.selectable_label(self.page==page,RichText::new(label).size(15.0)).clicked(){self.page=page;}
+    }
+    fn studio(&mut self,ui:&mut egui::Ui,ctx:&egui::Context){
+        ui.heading(RichText::new("Text to Speech").size(28.0));
+        ui.label("Biến văn bản tiếng Việt thành âm thanh.");
+        ui.horizontal(|ui|{
+            if ui.button("Mở TXT").clicked(){
+                if let Some(p)=rfd::FileDialog::new().add_filter("Text",&["txt"]).pick_file(){
+                    match fs::read_to_string(p){Ok(s) if s.chars().count()<=12000=>self.text=s,Ok(_)=>self.notice="Văn bản quá 12.000 ký tự.".into(),Err(e)=>self.notice=e.to_string()}
+                }
+            }
+            ui.label(format!("{} / 12.000 ký tự",self.text.chars().count()));
+        });
+        egui::ScrollArea::vertical().id_salt("editor").max_height(300.0).show(ui,|ui|{
+            ui.add(egui::TextEdit::multiline(&mut self.text).desired_width(f32::INFINITY).desired_rows(9).hint_text("Nhập nội dung tại đây…"));
+        });
+        ui.horizontal_wrapped(|ui|{
+            egui::ComboBox::from_id_salt("voice").selected_text(self.selected_name()).show_ui(ui,|ui|{
+                for &(id,name) in PRESETS{ui.selectable_value(&mut self.selected,id.to_owned(),name);}
+                for v in &self.voices{ui.selectable_value(&mut self.selected,v.id.clone(),&v.name);}
+            });
+            egui::ComboBox::from_id_salt("quality").selected_text(match self.steps{16=>"Nhanh",48=>"48 bước (thử nghiệm)",_=>"Cân bằng • 32 bước"}).show_ui(ui,|ui|{
+                ui.selectable_value(&mut self.steps,16,"Nhanh • 16 bước");
+                ui.selectable_value(&mut self.steps,32,"Cân bằng • 32 bước");
+                ui.selectable_value(&mut self.steps,48,"48 bước (thử nghiệm)");
+            });
+            ui.add(egui::Slider::new(&mut self.speed,0.5..=2.0).step_by(0.1).text("Tốc độ"));
+        });
+        let valid=self.ready&&!self.busy()&&!self.text.trim().is_empty()&&self.text.chars().count()<=12000;
+        if ui.add_enabled(valid,egui::Button::new(RichText::new("Tạo giọng nói").strong().color(Color32::WHITE)).fill(Color32::from_rgb(105,76,190)).min_size(Vec2::new(180.0,40.0))).clicked(){self.generate(ctx);}
+        ui.separator();
+        ui.label(RichText::new("Âm thanh đầu ra").strong());
+        let (rect,_)=ui.allocate_exact_size(Vec2::new(ui.available_width().max(1.0),75.0),egui::Sense::hover());
+        let p=ui.painter_at(rect);
+        p.rect_filled(rect,8.0,Color32::from_rgb(24,25,31));
+        let n=self.player.peaks.len();
+        let played=if self.player.duration>0.0{self.player.position()/self.player.duration}else{0.0};
+        for (i,&peak) in self.player.peaks.iter().enumerate(){
+            let x=rect.left()+(i as f32+0.5)*rect.width()/n.max(1) as f32;
+            let h=2.0+peak*rect.height()*0.45;
+            p.line_segment([egui::pos2(x,rect.center().y-h),egui::pos2(x,rect.center().y+h)],egui::Stroke::new(2.0,if (i as f32/n.max(1) as f32)<played{ACCENT}else{Color32::from_gray(90)}));
+        }
+        ui.horizontal(|ui|{
+            if ui.add_enabled(self.current.is_some(),egui::Button::new(if self.player.active(){"Tạm dừng"}else{"Phát"})).clicked(){
+                if self.player.ended(){if let Some(path)=self.current.clone(){self.open_audio(path);}}
+                self.player.toggle();
+            }
+            let mut pos=self.player.position();
+            if ui.add(egui::Slider::new(&mut pos,0.0..=self.player.duration.max(0.01)).suffix(" s")).changed(){self.player.seek(pos);}
+            ui.label(format!("{:.1} s",self.player.duration));
+            if ui.add_enabled(self.current.is_some(),egui::Button::new("Xuất WAV")).clicked(){
+                if let (Some(src),Some(dst))=(&self.current,rfd::FileDialog::new().set_file_name("synthetic-voice.wav").add_filter("WAV",&["wav"]).save_file()){
+                    if let Err(e)=fs::copy(src,dst){self.notice=e.to_string();}else{self.notice="Đã xuất WAV.".into();}
+                }
+            }
+        });
+    }
+    fn voices_page(&mut self,ui:&mut egui::Ui){
+        ui.heading("Thư viện giọng nói");
+        ui.label("Preset là mô tả giọng tổng hợp, chưa phải danh tính giọng cố định.");
+        for &(_,name) in PRESETS{ui.label(format!("• {name}"));}
+        ui.separator();
+        ui.label(RichText::new("Thêm giọng của bạn").strong());
+        ui.text_edit_singleline(&mut self.voice_name);
+        ui.label("Tên giọng");
+        if ui.button("Chọn bản ghi").clicked(){self.reference=rfd::FileDialog::new().add_filter("Audio",&["wav","mp3","flac","m4a","ogg"]).pick_file();self.consent=false;}
+        if let Some(p)=&self.reference{ui.label(p.file_name().unwrap_or_default().to_string_lossy());}
+        ui.add(egui::TextEdit::singleline(&mut self.transcript).hint_text("Transcript audio (không bắt buộc)"));
+        ui.checkbox(&mut self.consent,"Tôi là chủ giọng hoặc được chủ giọng cho phép sử dụng.");
+        if ui.add_enabled(!self.busy()&&self.consent&&self.reference.is_some()&&!self.voice_name.trim().is_empty(),egui::Button::new("Lưu giọng")).clicked(){
+            if let Some(p)=&self.reference{
+                match self.library.add_voice(&self.voice_name,p,&self.transcript,self.consent){
+                    Ok(())=>{self.voices=self.library.voices().unwrap_or_default();self.voice_name.clear();self.transcript.clear();self.reference=None;self.consent=false;self.notice="Đã lưu giọng cục bộ.".into();}
+                    Err(e)=>self.notice=e.to_string()
+                }
+            }
+        }
+        ui.separator();
+        for v in self.voices.clone(){
+            ui.horizontal(|ui|{
+                ui.label(&v.name);
+                if ui.button("Dùng").clicked(){self.selected=v.id.clone();self.page=Page::Studio;}
+                if ui.add_enabled(!self.busy(),egui::Button::new("Xóa")).clicked()&&Self::confirm("Xóa giọng","Xóa bản ghi cục bộ? Cache GPU được giải phóng khi tắt runtime."){
+                    match self.library.delete_voice(&v.id){Ok(())=>{self.voices=self.library.voices().unwrap_or_default();if self.selected==v.id{self.selected="auto".into();}},Err(e)=>self.notice=e.to_string()}
+                }
+            });
+        }
+    }
+    fn history_page(&mut self,ui:&mut egui::Ui){
+        ui.heading("Lịch sử");
+        for h in self.history.clone(){
+            ui.group(|ui|{
+                ui.label(RichText::new(&h.voice).strong());
+                ui.label(h.text.chars().take(150).collect::<String>());
+                ui.horizontal(|ui|{
+                    if ui.button("Mở audio").clicked(){self.open_audio(h.path.clone());self.page=Page::Studio;}
+                    if ui.button("Dùng lại văn bản").clicked(){self.text=h.text.clone();self.page=Page::Studio;}
+                    if ui.button("Xóa").clicked()&&Self::confirm("Xóa audio","Xóa bản ghi và file WAV?"){
+                        if self.current.as_ref()==Some(&h.path){self.player.stop();self.current=None;}
+                        match self.library.delete_history(&h.id){Ok(())=>self.history=self.library.history().unwrap_or_default(),Err(e)=>self.notice=e.to_string()}
+                    }
+                });
+            });
+        }
+        if self.history.is_empty(){ui.label("Chưa có âm thanh nào.");}
+    }
+    fn gpu_page(&mut self,ui:&mut egui::Ui,ctx:&egui::Context){
+        ui.heading("Google Colab");
+        ui.label("NVIDIA T4 • bật/tắt thủ công • không tự đổi GPU");
+        match self.cloud.session(){Ok(Some(s))=>{ui.monospace(s.session);},Ok(None)=>{ui.label("Không có runtime của ứng dụng.");},Err(e)=>{ui.label(e.to_string());}}
+        ui.horizontal_wrapped(|ui|{
+            if ui.add_enabled(!self.busy(),egui::Button::new("Kiểm tra session")).clicked(){self.launch(ctx,"Kiểm tra session…",|c|Ok(Event::Info(c.status()?)));}
+            if ui.add_enabled(!self.busy(),egui::Button::new("Kiểm tra CU")).clicked(){self.launch(ctx,"Kiểm tra CU…",|c|Ok(Event::Info(c.usage()?)));}
+            if ui.add_enabled(!self.busy()&&self.owned(),egui::Button::new("Kết nối lại / load model")).clicked(){self.start(ctx);}
+        });
+        ui.label("Nếu runtime đã hết hạn: xác nhận trong colab sessions trước khi xóa marker session.json cục bộ. Không tự cấp phát lại.");
+        ui.separator();
+        ui.add(egui::TextEdit::multiline(&mut self.log).desired_width(f32::INFINITY).desired_rows(12).interactive(false).font(FontId::monospace(12.0)));
+    }
+}
+impl eframe::App for App{
+    fn update(&mut self,ctx:&egui::Context,_:&mut eframe::Frame){
+        self.poll(ctx);
+        if ctx.input(|i|i.viewport().close_requested())&&!self.allow_close{
+            if self.busy(){ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);self.notice="Tác vụ đang chạy; chưa thể đóng an toàn.".into();}
+            else if self.owned(){
+                if Self::confirm("Runtime có thể đang hoạt động","Tắt GPU trước khi đóng? Chọn No để giữ session (có thể tiếp tục tiêu thụ CU)."){
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);self.close_after_stop=true;self.stop(ctx);
+                }else{self.allow_close=true;}
+            }
+        }
+        egui::TopBottomPanel::top("header").show(ctx,|ui|{
+            ui.add_space(8.0);
+            ui.horizontal(|ui|{
+                ui.label(RichText::new("VOICE STUDIO").size(20.0).strong().color(ACCENT));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
+                    let owned=self.owned();
+                    if ui.add_enabled(!self.busy(),egui::Button::new(if owned{"Tắt GPU"}else{"Bật GPU T4"})).clicked(){
+                        if owned{if Self::confirm("Tắt GPU","Giải phóng runtime của ứng dụng?"){self.stop(ctx);}}
+                        else{self.start(ctx);}
+                    }
+                    let label=if self.busy(){"Đang xử lý"}else if self.ready{"T4 sẵn sàng"}else if owned{"Cần kiểm tra"}else{"GPU tắt"};
+                    ui.colored_label(if self.ready{Color32::LIGHT_GREEN}else{Color32::GRAY},label);
+                });
+            });
+            ui.add_space(8.0);
+        });
+        egui::SidePanel::left("navigation").resizable(false).exact_width(155.0).show(ctx,|ui|{
+            ui.add_space(12.0);self.nav(ui,Page::Studio,"Studio");self.nav(ui,Page::Voices,"Giọng nói");self.nav(ui,Page::History,"Lịch sử");self.nav(ui,Page::Gpu,"GPU");
+            ui.separator();ui.small("OmniVoice • FP16");
+        });
+        egui::TopBottomPanel::bottom("status").show(ctx,|ui|{
+            ui.horizontal(|ui|{if self.busy(){ui.spinner();}ui.label(self.notice.chars().take(300).collect::<String>());});
+        });
+        egui::CentralPanel::default().show(ctx,|ui|{
+            egui::ScrollArea::vertical().id_salt("main-page").show(ui,|ui|match self.page{
+                Page::Studio=>self.studio(ui,ctx),Page::Voices=>self.voices_page(ui),Page::History=>self.history_page(ui),Page::Gpu=>self.gpu_page(ui,ctx)
+            });
+        });
+        if self.busy()||self.player.active(){ctx.request_repaint_after(Duration::from_millis(80));}
+    }
+}
+fn run()->Result<()>{
+    let root=dirs::data_local_dir().context("Cannot find local data directory")?.join("VoiceStudio");
+    fs::create_dir_all(&root)?;
+    #[cfg(unix)]{
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&root,fs::Permissions::from_mode(0o700))?;
+    }
+    let lock=fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(root.join("rust-app.lock"))?;
+    lock.try_lock_exclusive().context("Voice Studio is already running")?;
+    let opts=eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1080.0,760.0]).with_min_inner_size([760.0,560.0]),..Default::default()};
+    eframe::run_native("Voice Studio",opts,Box::new(move|cc|{
+        Ok(Box::new(App::new(&cc.egui_ctx,root,lock).map_err(|e|std::io::Error::other(e.to_string()))?))
+    })).map_err(|e|anyhow::anyhow!("{e}"))
+}
+fn main(){if let Err(e)=run(){eprintln!("{e:#}");let _=rfd::MessageDialog::new().set_title("Voice Studio").set_description(format!("{e:#}")).show();}}
