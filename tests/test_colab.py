@@ -38,6 +38,15 @@ class ColabTests(unittest.TestCase):
         other.start()
         self.assertEqual(sum(c[1] == "new" for c in self.calls), 1)
 
+    def test_failed_stop_keeps_marker(self):
+        self.client.start()
+        name = self.client.session
+        self.client.runner = lambda args, **kwargs: subprocess.CompletedProcess(args, 1, "", "stop failed")
+        with self.assertRaises(ColabError):
+            self.client.stop()
+        self.assertEqual(self.client.session, name)
+        self.assertFalse(self.client.ready)
+
     def test_consent_required(self):
         self.client.start()
         with self.assertRaises(ValueError):

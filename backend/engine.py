@@ -63,7 +63,10 @@ def synthesize_request():
         if voice == "custom":
             if req.get("consent") is not True:
                 raise ValueError("Explicit voice permission is required")
-            ref = ROOT / "reference.audio"
+            suffix = req.get("reference_suffix")
+            if suffix not in (".wav", ".mp3", ".flac", ".m4a", ".ogg"):
+                raise ValueError("Invalid reference format")
+            ref = ROOT / ("reference" + suffix)
             ref_text = req.get("ref_text", "").strip() or None
             key = hashlib.sha256(ref.read_bytes() + b"\\0" + (ref_text or "").encode()).hexdigest()
             if key not in PROMPTS:
@@ -84,6 +87,7 @@ def synthesize_request():
         print("VOICE_JOB_OK", json.dumps({"seconds":len(audio)/SR,"elapsed":time.monotonic()-start}))
     finally:
         request_file.unlink(missing_ok=True)
-        (ROOT / "reference.audio").unlink(missing_ok=True)
+        for suffix in (".wav", ".mp3", ".flac", ".m4a", ".ogg"):
+            (ROOT / ("reference" + suffix)).unlink(missing_ok=True)
 
 print("VOICE_MODEL_READY", torch.cuda.get_device_name(0))

@@ -4,7 +4,7 @@ import sys
 import shutil
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QThread, Signal, QUrl, Qt, QLockFile, QStandardPaths
+from PySide6.QtCore import QObject, QThread, Signal, QUrl, Qt, QLockFile, QStandardPaths, Slot
 from PySide6.QtMultimedia import QMediaPlayer, QAudioOutput
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QLabel,
@@ -59,6 +59,7 @@ class Window(QMainWindow):
         self.library = Library(root)
         self.thread = None
         self.worker = None
+        self.on_success = None
         self.reference = None
         self.current_output = None
         self.player = QMediaPlayer(self)
@@ -222,7 +223,8 @@ class Window(QMainWindow):
         self.worker = Worker(fn)
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
-        self.worker.done.connect(success)
+        self.on_success = success
+        self.worker.done.connect(self.task_succeeded, Qt.ConnectionType.QueuedConnection)
         self.worker.failed.connect(self.show_error)
         self.worker.finished.connect(self.thread.quit)
         self.worker.finished.connect(self.worker.deleteLater)
@@ -231,12 +233,23 @@ class Window(QMainWindow):
         self.refresh_gpu()
         self.thread.start()
 
+    @Slot(object)
+    def task_succeeded(self, result):
+        try:
+            if self.on_success:
+                self.on_success(result)
+        except Exception as exc:
+            self.show_error(str(exc))
+
+    @Slot()
     def end_task(self):
         self.thread = None
         self.worker = None
+        self.on_success = None
         self.progress.hide()
         self.refresh_gpu()
 
+    @Slot(str)
     def show_error(self, message):
         self.notice.setText("Lỗi: " + message[-400:])
         QMessageBox.warning(self,"Voice Studio",message[-3000:])
@@ -389,7 +402,9 @@ def main():
     app.setApplicationName("VoiceStudio")
     app.setStyleSheet(STYLE)
     root = Path(QStandardPaths.writableLocation(QStandardPaths.StandardLocation.AppLocalDataLocation))
-    root.mkdir(parents=True, exist_ok=True)
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if os.name == "posix":
+        root.chmod(0o700)
     lock = QLockFile(str(root / "app.lock"))
     if not lock.tryLock(0):
         QMessageBox.warning(None,"Voice Studio","Ứng dụng đã chạy hoặc đang giữ khóa dữ liệu.")

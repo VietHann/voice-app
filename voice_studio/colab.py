@@ -1,7 +1,6 @@
 """Local Colab CLI adapter. No GPU allocation on import or construction."""
 from pathlib import Path
 import json
-import shutil
 import subprocess
 import tempfile
 import uuid
@@ -85,12 +84,17 @@ class Colab:
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 local = Path(tmp) / "request.json"
-                local.write_text(json.dumps(request, ensure_ascii=False), encoding="utf-8")
+                request = dict(request)
                 if reference and request.get("voice") == "custom":
                     ref = Path(reference)
                     if not ref.is_file() or not 0 < ref.stat().st_size <= 25*1024*1024:
                         raise ValueError("Reference must be a nonempty audio file up to 25 MB")
-                    self._session_run("upload", str(ref.resolve()), REMOTE + "/reference.audio")
+                    suffix = ref.suffix.lower()
+                    if suffix not in (".wav", ".mp3", ".flac", ".m4a", ".ogg"):
+                        raise ValueError("Unsupported reference format")
+                    request["reference_suffix"] = suffix
+                    self._session_run("upload", str(ref.resolve()), REMOTE + "/reference" + suffix)
+                local.write_text(json.dumps(request, ensure_ascii=False), encoding="utf-8")
                 self._session_run("upload", str(local), REMOTE + "/request.json")
                 out = self._session_run("exec", input="synthesize_request()\n", timeout=900)
                 if "VOICE_JOB_OK" not in out:
@@ -105,6 +109,6 @@ class Colab:
         finally:
             # Best effort cleanup, not a new runtime.
             try:
-                self._session_run("exec", input="[(ROOT / f).unlink(missing_ok=True) for f in ('request.json','reference.audio','output.wav')]\n")
+                self._session_run("exec", input="[(ROOT / f).unlink(missing_ok=True) for f in ('request.json','reference.wav','reference.mp3','reference.flac','reference.m4a','reference.ogg','output.wav')]\n")
             except Exception:
                 pass
