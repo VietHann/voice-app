@@ -1,5 +1,7 @@
 #![cfg_attr(all(not(debug_assertions), target_os = "windows"), windows_subsystem = "windows")]
 mod cloud;
+mod local;
+mod engine;
 mod library;
 mod player;
 mod media;
@@ -9,7 +11,8 @@ mod theme;
 mod icon;
 
 use anyhow::{Context, Result};
-use cloud::{Cloud, Request};
+use cloud::Request;
+use engine::{Engine,Mode};
 use eframe::egui::{self, Color32, FontId, RichText, Vec2};
 use fs2::FileExt;
 use library::{History, Library, Voice};
@@ -24,7 +27,7 @@ enum Event { Started(String), Stopped(String), Info(String), Generated(PathBuf,S
 
 struct QueuedJob { request:Request, reference:Option<PathBuf>, label:String }
 struct App {
-    cloud: Cloud, library: Library, voices: Vec<Voice>, history: Vec<History>,
+    cloud: Engine, library: Library, voices: Vec<Voice>, history: Vec<History>,
     _lock: fs::File, ready: bool, page: Page, text: String, selected: String, speed: f32, steps: u32,
     player: Player, current: Option<PathBuf>, notice: String, log: String,
     rx: Option<mpsc::Receiver<Event>>, task: String,
@@ -54,14 +57,14 @@ impl App {
         let settings=media::Settings::load(&settings_path);
         theme::apply(ctx,settings.reduce_motion);
         let selected=if PRESETS.iter().any(|(id,_)|*id==settings.selected.as_str())||voices.iter().any(|v|v.id==settings.selected){settings.selected}else{"auto".into()};
-        Ok(Self{cloud:Cloud::new(root),library,voices,history,_lock:lock,ready:false,page:Page::Studio,
+        Ok(Self{cloud:Engine::new(root,settings.local_python.clone()),library,voices,history,_lock:lock,ready:false,page:Page::Studio,
             text:String::new(),selected,speed:settings.speed,steps:settings.steps,player:Player::new(),current:None,
             notice:"Bật T4 khi cần tạo âm thanh. Không tự khởi tạo GPU.".into(),log:String::new(),rx:None,task:String::new(),
             voice_name:String::new(),transcript:String::new(),reference:None,consent:false,close_after_stop:false,allow_close:false,settings_path,volume:settings.volume,voice_filter:String::new(),history_filter:String::new(),rename_id:None,rename_name:String::new(),recording:None,recorded:None,segment_index:0,segment_only:false,preview:player::Preview::new(),preset_slot:None,provenance:String::new(),permission:String::new(),merge_ids:Vec::new(),gap_ms:300,reduce_motion:settings.reduce_motion,queue:VecDeque::new(),queue_paused:false,active_generation:false,task_started:None})
     }
     fn busy(&self)->bool{self.rx.is_some()}
-    fn owned(&self)->bool{!matches!(self.cloud.session(),Ok(None))}
-    fn launch(&mut self,ctx:&egui::Context,title:&str,work:impl FnOnce(Cloud)->Result<Event>+Send+'static){
+    fn owned(&self)->bool{self.cloud.owned()}
+    fn launch(&mut self,ctx:&egui::Context,title:&str,work:impl FnOnce(Engine)->Result<Event>+Send+'static){
         if self.busy(){return}
         self.task=title.into();
         self.task_started=Some(Instant::now());
@@ -78,14 +81,19 @@ impl App {
         rfd::MessageDialog::new().set_title(title).set_description(message).set_buttons(rfd::MessageButtons::YesNo).show()==rfd::MessageDialogResult::Yes
     }
     fn start(&mut self,ctx:&egui::Context){
-        if !self.owned()&&!Self::confirm("Bật GPU T4","Tạo một runtime Colab T4 có thể tiêu thụ Compute Units?"){return}
+        let (title,message)=match self.cloud.mode{
+            Mode::Colab=>("Bật GPU T4","Tạo một runtime Colab T4 có thể tiêu thụ Compute Units?"),
+            Mode::Local=>("Bật Local GPU","Load OmniVoice vào NVIDIA GPU trên máy. Lần đầu có thể tải model và cần đủ VRAM. Tiếp tục?")
+        };
+        if !self.owned()&&!Self::confirm(title,message){return}
         self.ready=false;
-        self.launch(ctx,"Chuẩn bị T4 và OmniVoice…",|c|Ok(Event::Started(c.start()?)));
+        let task=format!("Chuẩn bị {} và OmniVoice…",self.cloud.mode.label());
+        self.launch(ctx,&task,|c|Ok(Event::Started(c.start()?)));
     }
     fn stop(&mut self,ctx:&egui::Context){
         self.queue_paused=true;
         self.ready=false;
-        self.launch(ctx,"Giải phóng runtime…",|c|Ok(Event::Stopped(c.stop()?)));
+        self.launch(ctx,"Giải phóng GPU…",|c|Ok(Event::Stopped(c.stop()?)));
     }
     fn selected_name(&self)->String{
         PRESETS.iter().find(|(id,_)|*id==self.selected.as_str()).map(|(_,n)|n.to_string())
@@ -150,7 +158,7 @@ impl App {
         let was_generation=self.active_generation;
         self.active_generation=false;
         match event{
-            Event::Started(log)=>{self.ready=true;self.log=log;self.notice="T4 • OmniVoice sẵn sàng".into();}
+            Event::Started(log)=>{self.ready=true;self.log=log;self.notice=format!("{} / OmniVoice sẵn sàng",self.cloud.mode.label());}
             Event::Stopped(log)=>{self.ready=false;self.log=log;self.notice="GPU đã tắt.".into();
                 if self.close_after_stop{self.allow_close=true;ctx.send_viewport_cmd(egui::ViewportCommand::Close);}}
             Event::Info(log)=>{self.log=log;self.notice="Đã cập nhật thông tin.".into();}
@@ -160,7 +168,7 @@ impl App {
                 if let Ok(h)=self.library.history(){self.history=h;}
                 self.open_audio(path);
             }
-            Event::Error(e)=>{if was_generation||self.task.contains("T4")||self.task.contains("runtime"){self.ready=false;}self.queue_paused=true;self.close_after_stop=false;self.notice=format!("Lỗi: {e}");self.log=e;}
+            Event::Error(e)=>{if was_generation||self.task.starts_with("Chuẩn bị")||self.task.starts_with("Giải phóng")||!self.cloud.owned(){self.ready=false;}self.queue_paused=true;self.close_after_stop=false;self.notice=format!("Lỗi: {e}");self.log=e;}
         }
         self.dispatch_queue(ctx);
     }
@@ -196,7 +204,7 @@ impl App {
         ui.horizontal_wrapped(|ui|{ui.checkbox(&mut self.segment_only,"Chỉ tạo đoạn đã chọn");
             if !segments.is_empty(){self.segment_index=self.segment_index.min(segments.len()-1);egui::ComboBox::from_id_salt("segment").selected_text(format!("Đoạn {} / {}",self.segment_index+1,segments.len())).show_ui(ui,|ui|{for (i,s) in segments.iter().enumerate(){ui.selectable_value(&mut self.segment_index,i,format!("{} · {}",i+1,s.chars().take(45).collect::<String>()));}});}});
         let valid=self.ready&&self.queue.len()<30&&!self.text.trim().is_empty()&&(if self.segment_only{segments.get(self.segment_index).is_some_and(|s|s.chars().count()<=12000)}else{self.text.chars().count()<=12000});
-        if !self.ready{ui.label(RichText::new("Bật GPU T4 để bắt đầu tổng hợp.").color(theme::MUTED));}
+        if !self.ready{ui.label(RichText::new("Bật GPU đã chọn để bắt đầu tổng hợp.").color(theme::MUTED));}
         if ui.add_enabled(valid,theme::primary(if self.busy()||self.queue_paused{"Thêm vào hàng đợi"}else{"Tạo giọng nói"})).clicked(){self.enqueue(ctx);}
         self.queue_ui(ui,ctx);
         ui.separator();
@@ -365,7 +373,38 @@ impl App {
         if self.history.is_empty(){ui.label("Chưa có âm thanh nào.");}
     }
     fn gpu_page(&mut self,ui:&mut egui::Ui,ctx:&egui::Context){
-        theme::heading(ui,"GPU","Quản lý runtime và chi phí sử dụng Colab.");
+        theme::heading(ui,"GPU","Chọn máy xử lý, quản lý model và tài nguyên.");
+        let can_switch=!self.busy()&&!self.ready&&self.cloud.can_switch()&&self.queue.is_empty();
+        ui.add_enabled_ui(can_switch,|ui|{
+            ui.horizontal_wrapped(|ui|{
+                ui.selectable_value(&mut self.cloud.mode,Mode::Colab,"Colab T4 (mặc định)");
+                ui.selectable_value(&mut self.cloud.mode,Mode::Local,"Local NVIDIA GPU");
+            });
+        });
+        if !can_switch{ui.small("Tắt engine hiện tại và xóa tác vụ chờ trước khi chuyển máy xử lý.");}
+        ui.separator();
+        if self.cloud.mode==Mode::Local{
+            ui.label("Không dùng CU. Model, dữ liệu giọng và kết quả xử lý trên máy.");
+            ui.add_enabled_ui(!self.busy()&&!self.owned(),|ui|{
+                ui.label("Python executable (môi trường có CUDA PyTorch + OmniVoice)");
+                ui.text_edit_singleline(&mut self.cloud.python);
+                if ui.button("Chọn Python").clicked(){
+                    if let Some(path)=rfd::FileDialog::new().pick_file(){self.cloud.python=path.to_string_lossy().into_owned();}
+                }
+            });
+            ui.horizontal_wrapped(|ui|{
+                if ui.add_enabled(!self.busy()&&!self.owned(),egui::Button::new("Kiểm tra GPU local")).clicked(){
+                    self.launch(ctx,"Kiểm tra CUDA local…",|c|Ok(Event::Info(c.probe_local()?)));
+                }
+                if ui.add_enabled(!self.busy()&&self.ready,egui::Button::new("GPU / VRAM")).clicked(){
+                    self.launch(ctx,"Đọc GPU metrics…",|c|Ok(Event::Info(c.metrics()?)));
+                }
+                if ui.add_enabled(!self.busy()&&self.ready,egui::Button::new("Xóa cache giọng")).clicked(){
+                    self.launch(ctx,"Xóa cache…",|c|Ok(Event::Info(c.clear_cache()?)));
+                }
+            });
+            ui.small("NVIDIA CUDA được hỗ trợ trong bản đầu. Không tự chuyển CPU, Intel iGPU, AMD hoặc Colab.");
+        }else{
         if ui.checkbox(&mut self.reduce_motion,"Giảm chuyển động giao diện").changed(){theme::apply(ctx,self.reduce_motion);}
         ui.label("NVIDIA T4 • bật/tắt thủ công • không tự đổi GPU");
         match self.cloud.session(){Ok(Some(s))=>{ui.monospace(s.session);},Ok(None)=>{ui.label("Không có runtime của ứng dụng.");},Err(e)=>{ui.label(e.to_string());}}
@@ -383,13 +422,14 @@ impl App {
         if ui.add_enabled(!self.busy()&&self.owned()&&!self.ready,egui::Button::new("Bỏ marker session đã hết hạn")).clicked()&&Self::confirm("Xác nhận session đã mất","Chỉ tiếp tục nếu đã xác nhận session của app không còn tồn tại trên Colab. Xóa marker không dừng GPU."){
             self.launch(ctx,"Đối chiếu runtime trước khi bỏ marker…",|c|Ok(Event::Info(c.forget_expired()?)));
         }
+        }
         ui.separator();
         ui.add(egui::TextEdit::multiline(&mut self.log).desired_width(f32::INFINITY).desired_rows(12).interactive(false).font(FontId::monospace(12.0)));
     }
 }
 impl eframe::App for App{
     fn on_exit(&mut self,_gl:Option<&eframe::glow::Context>){
-        let s=media::Settings{speed:self.speed,steps:self.steps,volume:self.volume,selected:self.selected.clone(),reduce_motion:self.reduce_motion};
+        let s=media::Settings{speed:self.speed,steps:self.steps,volume:self.volume,selected:self.selected.clone(),reduce_motion:self.reduce_motion,local_python:self.cloud.python.clone()};
         if let Err(e)=s.save(&self.settings_path){eprintln!("Settings save failed: {e:#}");}
     }
     fn update(&mut self,ctx:&egui::Context,_:&mut eframe::Frame){
@@ -400,7 +440,7 @@ impl eframe::App for App{
         if ctx.input(|i|i.viewport().close_requested())&&!self.allow_close{
             if self.busy(){ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);self.notice="Tác vụ đang chạy; chưa thể đóng an toàn.".into();}
             else if !self.queue.is_empty()&&!Self::confirm("Đóng ứng dụng","Các tác vụ đang chờ sẽ không được lưu. Đóng ứng dụng?"){ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);}
-            else if self.owned(){
+            else if self.cloud.mode==Mode::Colab&&self.owned(){
                 if Self::confirm("Runtime có thể đang hoạt động","Tắt GPU trước khi đóng? Chọn No để giữ session (có thể tiếp tục tiêu thụ CU)."){
                     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);self.close_after_stop=true;self.stop(ctx);
                 }else{self.allow_close=true;}
@@ -412,18 +452,19 @@ impl eframe::App for App{
                 ui.label(RichText::new("VOICE STUDIO").size(20.0).strong().color(ACCENT));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{
                     let owned=self.owned();
-                    if ui.add_enabled(!self.busy(),egui::Button::new(if owned{"Tắt GPU"}else{"Bật GPU T4"})).clicked(){
-                        if owned{if Self::confirm("Tắt GPU","Giải phóng runtime của ứng dụng?"){self.stop(ctx);}}
+                    let toggle=if owned{"Tắt GPU"}else if self.cloud.mode==Mode::Local{"Bật Local GPU"}else{"Bật GPU T4"};
+                    if ui.add_enabled(!self.busy(),egui::Button::new(toggle)).clicked(){
+                        if owned{if Self::confirm("Tắt GPU","Giải phóng model và GPU của ứng dụng?"){self.stop(ctx);}}
                         else{self.start(ctx);}
                     }
-                    theme::indicator(ui,self.ready,self.busy(),owned,self.reduce_motion);
+                    theme::indicator(ui,self.ready,self.busy(),owned,self.reduce_motion,self.cloud.mode.label());
                 });
             });
             ui.add_space(8.0);
         });
         egui::SidePanel::left("navigation").resizable(false).exact_width(176.0).show(ctx,|ui|{
             ui.add_space(16.0);ui.label(RichText::new("WORKSPACE").small().color(theme::MUTED));self.nav(ui,Page::Studio,"Studio");self.nav(ui,Page::Voices,"Giọng nói");self.nav(ui,Page::History,"Lịch sử");self.nav(ui,Page::Gpu,"GPU / Cài đặt");
-            ui.add_space(16.0);ui.separator();ui.small("OmniVoice / FP16");ui.small("NVIDIA T4 / thủ công");
+            ui.add_space(16.0);ui.separator();ui.small("OmniVoice / FP16");ui.small(format!("{} / thủ công",self.cloud.mode.label()));
         });
         egui::TopBottomPanel::bottom("status").show(ctx,|ui|{
             ui.horizontal_wrapped(|ui|{if self.busy(){if self.reduce_motion{ui.small("Đang xử lý");}else{ui.spinner();}if let Some(t)=self.task_started{ui.small(format!("{} s",t.elapsed().as_secs()));}}ui.label(self.notice.chars().take(300).collect::<String>());});

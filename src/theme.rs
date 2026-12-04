@@ -55,7 +55,7 @@ pub fn panel()->egui::Frame{
     egui::Frame::new().fill(SURFACE).stroke(Stroke::new(1.0,BORDER))
         .inner_margin(egui::Margin::same(16)).corner_radius(egui::CornerRadius::same(12))
 }
-pub fn indicator(ui:&mut egui::Ui,ready:bool,busy:bool,owned:bool,reduced:bool){
+pub fn indicator(ui:&mut egui::Ui,ready:bool,busy:bool,owned:bool,reduced:bool,engine:&str){
     let t=ui.ctx().animate_bool_with_time(egui::Id::new("gpu-ready-motion"),ready,if reduced{0.1}else{BASE});
     let color=if busy{WARNING}else{Color32::from_rgb(
         egui::lerp(MUTED.r() as f32..=SUCCESS.r() as f32,t) as u8,
@@ -63,5 +63,6 @@ pub fn indicator(ui:&mut egui::Ui,ready:bool,busy:bool,owned:bool,reduced:bool){
         egui::lerp(MUTED.b() as f32..=SUCCESS.b() as f32,t) as u8)};
     let (r,_)=ui.allocate_exact_size(Vec2::splat(12.0),egui::Sense::hover());
     ui.painter().circle_filled(r.center(),4.0,color);
-    ui.label(egui::RichText::new(if busy{"Đang xử lý"}else if ready{"T4 sẵn sàng"}else if owned{"Cần kiểm tra"}else{"GPU tắt"}).color(color));
+    let label=if busy{"Đang xử lý".into()}else if ready{format!("{engine} sẵn sàng")}else if owned{"Cần kiểm tra".into()}else{format!("{engine} tắt")};
+    ui.label(egui::RichText::new(label).color(color));
 }

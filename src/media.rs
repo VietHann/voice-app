@@ -6,8 +6,8 @@ use std::time::Duration;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Settings { pub speed:f32, pub steps:u32, pub volume:f32, pub selected:String, pub reduce_motion:bool }
-impl Default for Settings {fn default()->Self{Self{speed:1.0,steps:32,volume:0.8,selected:"auto".into(),reduce_motion:false}}}
+pub struct Settings { pub speed:f32, pub steps:u32, pub volume:f32, pub selected:String, pub reduce_motion:bool, pub local_python:String }
+impl Default for Settings {fn default()->Self{Self{speed:1.0,steps:32,volume:0.8,selected:"auto".into(),reduce_motion:false,local_python:if cfg!(windows){"python".into()}else{"python3".into()}}}}
 impl Settings {
     pub fn load(path:&Path)->Self{
         let mut s:Self=fs::read(path).ok().and_then(|b|serde_json::from_slice(&b).ok()).unwrap_or_default();
