@@ -20,3 +20,5 @@ No release publishing until native and live GPU validation pass. CI must not all
 - [x] Implement eight numbered reference-based preset slots, local preview, provenance/permission metadata and decoded MP3/FLAC/OGG checks; no bundled third-party recordings; live and CI verification pending.
 
 - [x] Implement local ordered WAV merging with adjustable gaps and unit test; CI pending.
+
+- [x] Shared native design tokens, navigation shortcuts, reduced motion, empty-state guidance and GPU status transition; visual/CI validation pending.

@@ -5,6 +5,7 @@ mod player;
 mod media;
 mod recording;
 mod reference;
+mod theme;
 
 use anyhow::{Context, Result};
 use cloud::{Cloud, Request};
@@ -14,7 +15,7 @@ use library::{History, Library, Voice};
 use player::Player;
 use std::{fs, path::PathBuf, sync::mpsc, thread, time::Duration};
 
-const ACCENT: Color32 = Color32::from_rgb(164, 142, 247);
+use theme::ACCENT;
 const PRESETS: &[(&str,&str)] = &[("auto","Tự động"),("female-soft","Nữ • âm trung"),("female-bright","Nữ • âm cao"),("male-warm","Nam • âm trầm"),("male-clear","Nam • âm trung")];
 #[derive(Clone, Copy, PartialEq)]
 enum Page { Studio, Voices, History, Gpu }
@@ -30,18 +31,10 @@ struct App {
     settings_path: PathBuf, volume:f32, voice_filter:String, history_filter:String, rename_id:Option<String>, rename_name:String,
     recording:Option<recording::Recording>, recorded:Option<tempfile::NamedTempFile>, segment_index:usize, segment_only:bool,
     preview:player::Preview,preset_slot:Option<u8>,provenance:String,permission:String,
-    merge_ids:Vec<String>,gap_ms:u32,
+    merge_ids:Vec<String>,gap_ms:u32,reduce_motion:bool,
 }
 impl App {
     fn new(ctx:&egui::Context, root:PathBuf, lock:fs::File)->Result<Self>{
-        let mut visuals=egui::Visuals::dark();
-        visuals.panel_fill=Color32::from_rgb(16,17,20);
-        visuals.window_fill=Color32::from_rgb(24,25,31);
-        visuals.widgets.inactive.bg_fill=Color32::from_rgb(35,37,45);
-        visuals.widgets.hovered.bg_fill=Color32::from_rgb(50,47,67);
-        visuals.selection.bg_fill=Color32::from_rgb(77,61,126);
-        ctx.set_visuals(visuals);
-        ctx.style_mut(|s| {s.spacing.item_spacing=Vec2::new(10.0,10.0);s.spacing.button_padding=Vec2::new(12.0,8.0);});
         // System font fallback for Vietnamese glyphs on Ubuntu/Windows.
         for path in ["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf","/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf","C:/Windows/Fonts/segoeui.ttf"] {
             if let Ok(bytes)=fs::read(path) {
@@ -56,11 +49,12 @@ impl App {
         let history=library.history()?;
         let settings_path=root.join("settings.json");
         let settings=media::Settings::load(&settings_path);
+        theme::apply(ctx,settings.reduce_motion);
         let selected=if PRESETS.iter().any(|(id,_)|*id==settings.selected.as_str())||voices.iter().any(|v|v.id==settings.selected){settings.selected}else{"auto".into()};
         Ok(Self{cloud:Cloud::new(root),library,voices,history,_lock:lock,ready:false,page:Page::Studio,
             text:String::new(),selected,speed:settings.speed,steps:settings.steps,player:Player::new(),current:None,
             notice:"Bật T4 khi cần tạo âm thanh. Không tự khởi tạo GPU.".into(),log:String::new(),rx:None,task:String::new(),
-            voice_name:String::new(),transcript:String::new(),reference:None,consent:false,close_after_stop:false,allow_close:false,settings_path,volume:settings.volume,voice_filter:String::new(),history_filter:String::new(),rename_id:None,rename_name:String::new(),recording:None,recorded:None,segment_index:0,segment_only:false,preview:player::Preview::new(),preset_slot:None,provenance:String::new(),permission:String::new(),merge_ids:Vec::new(),gap_ms:300})
+            voice_name:String::new(),transcript:String::new(),reference:None,consent:false,close_after_stop:false,allow_close:false,settings_path,volume:settings.volume,voice_filter:String::new(),history_filter:String::new(),rename_id:None,rename_name:String::new(),recording:None,recorded:None,segment_index:0,segment_only:false,preview:player::Preview::new(),preset_slot:None,provenance:String::new(),permission:String::new(),merge_ids:Vec::new(),gap_ms:300,reduce_motion:settings.reduce_motion})
     }
     fn busy(&self)->bool{self.rx.is_some()}
     fn owned(&self)->bool{!matches!(self.cloud.session(),Ok(None))}
@@ -129,11 +123,10 @@ impl App {
         }
     }
     fn nav(&mut self,ui:&mut egui::Ui,page:Page,label:&str){
-        if ui.selectable_label(self.page==page,RichText::new(label).size(15.0)).clicked(){self.page=page;}
+        if ui.add_sized([ui.available_width(),theme::CONTROL],egui::Button::new(RichText::new(label).size(15.0)).selected(self.page==page)).clicked(){self.page=page;}
     }
     fn studio(&mut self,ui:&mut egui::Ui,ctx:&egui::Context){
-        ui.heading(RichText::new("Text to Speech").size(28.0));
-        ui.label("Biến văn bản tiếng Việt thành âm thanh.");
+        theme::heading(ui,"Studio","Soạn văn bản, chọn giọng và tạo audio tiếng Việt.");
         ui.horizontal(|ui|{
             if ui.button("Mở TXT / SRT").clicked(){
                 if let Some(p)=rfd::FileDialog::new().add_filter("Text / Subtitle",&["txt","srt"]).pick_file(){
@@ -161,7 +154,8 @@ impl App {
         ui.horizontal_wrapped(|ui|{ui.checkbox(&mut self.segment_only,"Chỉ tạo đoạn đã chọn");
             if !segments.is_empty(){self.segment_index=self.segment_index.min(segments.len()-1);egui::ComboBox::from_id_salt("segment").selected_text(format!("Đoạn {} / {}",self.segment_index+1,segments.len())).show_ui(ui,|ui|{for (i,s) in segments.iter().enumerate(){ui.selectable_value(&mut self.segment_index,i,format!("{} · {}",i+1,s.chars().take(45).collect::<String>()));}});}});
         let valid=self.ready&&!self.busy()&&!self.text.trim().is_empty()&&(if self.segment_only{segments.get(self.segment_index).is_some_and(|s|s.chars().count()<=12000)}else{self.text.chars().count()<=12000});
-        if ui.add_enabled(valid,egui::Button::new(RichText::new("Tạo giọng nói").strong().color(Color32::WHITE)).fill(Color32::from_rgb(105,76,190)).min_size(Vec2::new(180.0,40.0))).clicked(){self.generate(ctx);}
+        if !self.ready{ui.label(RichText::new("Bật GPU T4 để bắt đầu tổng hợp.").color(theme::MUTED));}
+        if ui.add_enabled(valid,theme::primary("Tạo giọng nói")).clicked(){self.generate(ctx);}
         ui.separator();
         ui.label(RichText::new("Âm thanh đầu ra").strong());
         if ui.add(egui::Slider::new(&mut self.volume,0.0..=1.0).text("Âm lượng")).changed(){self.player.set_volume(self.volume);}
@@ -173,7 +167,8 @@ impl App {
         }
         let (rect,_)=ui.allocate_exact_size(Vec2::new(ui.available_width().max(1.0),75.0),egui::Sense::hover());
         let p=ui.painter_at(rect);
-        p.rect_filled(rect,8.0,Color32::from_rgb(24,25,31));
+        p.rect_filled(rect,8.0,theme::SURFACE);
+        if self.player.peaks.is_empty(){p.text(rect.center(),egui::Align2::CENTER_CENTER,"Audio sẽ xuất hiện ở đây",FontId::proportional(14.0),theme::MUTED);}
         let n=self.player.peaks.len();
         let played=if self.player.duration>0.0{self.player.position()/self.player.duration}else{0.0};
         for (i,&peak) in self.player.peaks.iter().enumerate(){
@@ -181,7 +176,7 @@ impl App {
             let h=2.0+peak*rect.height()*0.45;
             p.line_segment([egui::pos2(x,rect.center().y-h),egui::pos2(x,rect.center().y+h)],egui::Stroke::new(2.0,if (i as f32/n.max(1) as f32)<played{ACCENT}else{Color32::from_gray(90)}));
         }
-        ui.horizontal(|ui|{
+        ui.horizontal_wrapped(|ui|{
             if ui.add_enabled(self.current.is_some(),egui::Button::new(if self.player.active(){"Tạm dừng"}else{"Phát"})).clicked(){
                 if self.player.ended(){if let Some(path)=self.current.clone(){self.open_audio(path);}}
                 self.player.toggle();
@@ -203,7 +198,7 @@ impl App {
         }
     }
     fn voices_page(&mut self,ui:&mut egui::Ui){
-        ui.heading("Thư viện giọng nói");
+        theme::heading(ui,"Giọng nói","Quản lý giọng tổng hợp và bản ghi được phép sử dụng.");
         ui.label("Giọng thiết kế tổng hợp (không cố định danh tính).");
         for &(_,name) in PRESETS{ui.label(format!("• {name}"));}
         ui.separator();
@@ -280,7 +275,7 @@ impl App {
         }
     }
     fn history_page(&mut self,ui:&mut egui::Ui,ctx:&egui::Context){
-        ui.heading("Lịch sử");
+        theme::heading(ui,"Lịch sử","Nghe lại, tìm kiếm và ghép audio đã tạo.");
         ui.group(|ui|{
             ui.label(RichText::new("Ghép các đoạn âm thanh").strong());
             ui.label("Chọn các bản ghi theo thứ tự muốn ghép. Không cần GPU.");
@@ -327,7 +322,8 @@ impl App {
         if self.history.is_empty(){ui.label("Chưa có âm thanh nào.");}
     }
     fn gpu_page(&mut self,ui:&mut egui::Ui,ctx:&egui::Context){
-        ui.heading("Google Colab");
+        theme::heading(ui,"GPU","Quản lý runtime và chi phí sử dụng Colab.");
+        if ui.checkbox(&mut self.reduce_motion,"Giảm chuyển động giao diện").changed(){theme::apply(ctx,self.reduce_motion);}
         ui.label("NVIDIA T4 • bật/tắt thủ công • không tự đổi GPU");
         match self.cloud.session(){Ok(Some(s))=>{ui.monospace(s.session);},Ok(None)=>{ui.label("Không có runtime của ứng dụng.");},Err(e)=>{ui.label(e.to_string());}}
         ui.horizontal_wrapped(|ui|{
@@ -344,11 +340,12 @@ impl App {
 }
 impl eframe::App for App{
     fn on_exit(&mut self,_gl:Option<&eframe::glow::Context>){
-        let s=media::Settings{speed:self.speed,steps:self.steps,volume:self.volume,selected:self.selected.clone()};
+        let s=media::Settings{speed:self.speed,steps:self.steps,volume:self.volume,selected:self.selected.clone(),reduce_motion:self.reduce_motion};
         if let Err(e)=s.save(&self.settings_path){eprintln!("Settings save failed: {e:#}");}
     }
     fn update(&mut self,ctx:&egui::Context,_:&mut eframe::Frame){
         self.poll(ctx);
+        for (key,page) in [(egui::Key::Num1,Page::Studio),(egui::Key::Num2,Page::Voices),(egui::Key::Num3,Page::History),(egui::Key::Num4,Page::Gpu)]{if ctx.input_mut(|i|i.consume_key(egui::Modifiers::ALT,key)){self.page=page;}}
         if self.page!=Page::Voices{self.preview.stop();}
         if self.page!=Page::Voices&&self.recording.is_some(){self.recording=None;self.notice="Đã hủy ghi âm khi rời thư viện.".into();}
         if ctx.input(|i|i.viewport().close_requested())&&!self.allow_close{
@@ -369,25 +366,26 @@ impl eframe::App for App{
                         if owned{if Self::confirm("Tắt GPU","Giải phóng runtime của ứng dụng?"){self.stop(ctx);}}
                         else{self.start(ctx);}
                     }
-                    let label=if self.busy(){"Đang xử lý"}else if self.ready{"T4 sẵn sàng"}else if owned{"Cần kiểm tra"}else{"GPU tắt"};
-                    ui.colored_label(if self.ready{Color32::LIGHT_GREEN}else{Color32::GRAY},label);
+                    theme::indicator(ui,self.ready,self.busy(),owned,self.reduce_motion);
                 });
             });
             ui.add_space(8.0);
         });
-        egui::SidePanel::left("navigation").resizable(false).exact_width(155.0).show(ctx,|ui|{
-            ui.add_space(12.0);self.nav(ui,Page::Studio,"Studio");self.nav(ui,Page::Voices,"Giọng nói");self.nav(ui,Page::History,"Lịch sử");self.nav(ui,Page::Gpu,"GPU");
-            ui.separator();ui.small("OmniVoice • FP16");
+        egui::SidePanel::left("navigation").resizable(false).exact_width(176.0).show(ctx,|ui|{
+            ui.add_space(16.0);ui.label(RichText::new("WORKSPACE").small().color(theme::MUTED));self.nav(ui,Page::Studio,"Studio");self.nav(ui,Page::Voices,"Giọng nói");self.nav(ui,Page::History,"Lịch sử");self.nav(ui,Page::Gpu,"GPU / Cài đặt");
+            ui.add_space(16.0);ui.separator();ui.small("OmniVoice / FP16");ui.small("NVIDIA T4 / thủ công");
         });
         egui::TopBottomPanel::bottom("status").show(ctx,|ui|{
-            ui.horizontal(|ui|{if self.busy(){ui.spinner();}ui.label(self.notice.chars().take(300).collect::<String>());});
+            ui.horizontal_wrapped(|ui|{if self.busy(){if self.reduce_motion{ui.small("Đang xử lý");}else{ui.spinner();}}ui.label(self.notice.chars().take(300).collect::<String>());});
         });
         egui::CentralPanel::default().show(ctx,|ui|{
-            egui::ScrollArea::vertical().id_salt("main-page").show(ui,|ui|match self.page{
-                Page::Studio=>self.studio(ui,ctx),Page::Voices=>self.voices_page(ui),Page::History=>self.history_page(ui,ctx),Page::Gpu=>self.gpu_page(ui,ctx)
+            egui::ScrollArea::vertical().id_salt("main-page").show(ui,|ui|{
+                theme::panel().show(ui,|ui|{ui.set_min_width(ui.available_width().max(0.0));match self.page{
+                    Page::Studio=>self.studio(ui,ctx),Page::Voices=>self.voices_page(ui),Page::History=>self.history_page(ui,ctx),Page::Gpu=>self.gpu_page(ui,ctx)
+                }});
             });
         });
-        if self.busy()||self.player.active()||self.recording.is_some(){ctx.request_repaint_after(Duration::from_millis(80));}
+        if self.player.active()||self.recording.is_some()||(self.busy()&&!self.reduce_motion){ctx.request_repaint_after(Duration::from_millis(if self.reduce_motion{120}else{33}));}
     }
 }
 fn run()->Result<()>{

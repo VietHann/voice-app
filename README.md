@@ -46,3 +46,5 @@ Microphone recording uses native CPAL, explicit start confirmation, a 30-second 
 Numbered fixed voice slots voice_1 through voice_8 support authorized local imports, preview playback and provenance/permission metadata. See data/voices/manifest.json. No third-party audio is bundled. MP3, WAV, FLAC, OGG are checked for duration and signal; M4A must be converted first. Fixed slots use the reference voice prompt instead of a generic voice design.
 
 History supports selecting 2–100 compatible PCM16 WAV outputs, reordering them and merging with adjustable silence. This runs on the local CPU with no GPU allocation; original clips are retained. The resulting file is saved as a new history record. Full timestamp-aligned timelines remain future work.
+
+UX design source: DESIGN.md, src/theme.rs and docs/ux-audit.md. Dark native UI follows selected Definitive UX desktop and motion principles. Alt+1–4 navigate; reduced motion is persisted. Actual visual review remains pending.
