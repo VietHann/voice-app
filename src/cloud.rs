@@ -117,6 +117,17 @@ print('Cached voice prompts:', len(globals().get('PROMPTS', {})))
         let s=self.session()?.ok_or_else(||anyhow!("GPU is off"))?;
         self.exec(&s,"globals().get('PROMPTS', {}).clear()\nimport torch\ntorch.cuda.empty_cache()\nprint('Voice prompt cache cleared')\n",90)
     }
+    pub fn sessions(&self)->Result<String>{self.run(&["sessions"],90)}
+    pub fn forget_expired(&self)->Result<String>{
+        let s=self.session()?.ok_or_else(||anyhow!("No owned session"))?;
+        let list=self.sessions()?;
+        if list.trim().is_empty()||list.contains(&s.session){bail!("Session absence not confirmed; do not remove marker")}
+        // Fail closed unless the CLI explicitly reports no active sessions.
+        let lower=list.to_ascii_lowercase();
+        if !lower.contains("no active sessions")&&!lower.contains("no sessions found"){bail!("Cannot reliably parse this CLI session list; inspect it manually")}
+        fs::remove_file(self.marker())?;
+        Ok("Expired session marker removed; GPU not allocated".into())
+    }
     pub fn usage(&self) -> Result<String> { self.run(&["usage"], 90) }
     pub fn generate(&self, mut request: Request, reference: Option<PathBuf>) -> Result<(PathBuf, String)> {
         let s = self.session()?.ok_or_else(|| anyhow!("GPU is off"))?;

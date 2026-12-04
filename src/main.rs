@@ -13,7 +13,7 @@ use eframe::egui::{self, Color32, FontId, RichText, Vec2};
 use fs2::FileExt;
 use library::{History, Library, Voice};
 use player::Player;
-use std::{fs, path::PathBuf, sync::mpsc, thread, time::Duration};
+use std::{collections::VecDeque, fs, path::PathBuf, sync::mpsc, thread, time::{Duration,Instant}};
 
 use theme::ACCENT;
 const PRESETS: &[(&str,&str)] = &[("auto","Tự động"),("female-soft","Nữ • âm trung"),("female-bright","Nữ • âm cao"),("male-warm","Nam • âm trầm"),("male-clear","Nam • âm trung")];
@@ -21,6 +21,7 @@ const PRESETS: &[(&str,&str)] = &[("auto","Tự động"),("female-soft","Nữ �
 enum Page { Studio, Voices, History, Gpu }
 enum Event { Started(String), Stopped(String), Info(String), Generated(PathBuf,String,String,String), Error(String) }
 
+struct QueuedJob { request:Request, reference:Option<PathBuf>, label:String }
 struct App {
     cloud: Cloud, library: Library, voices: Vec<Voice>, history: Vec<History>,
     _lock: fs::File, ready: bool, page: Page, text: String, selected: String, speed: f32, steps: u32,
@@ -32,6 +33,7 @@ struct App {
     recording:Option<recording::Recording>, recorded:Option<tempfile::NamedTempFile>, segment_index:usize, segment_only:bool,
     preview:player::Preview,preset_slot:Option<u8>,provenance:String,permission:String,
     merge_ids:Vec<String>,gap_ms:u32,reduce_motion:bool,
+    queue:VecDeque<QueuedJob>,queue_paused:bool,active_generation:bool,task_started:Option<Instant>,
 }
 impl App {
     fn new(ctx:&egui::Context, root:PathBuf, lock:fs::File)->Result<Self>{
@@ -54,13 +56,14 @@ impl App {
         Ok(Self{cloud:Cloud::new(root),library,voices,history,_lock:lock,ready:false,page:Page::Studio,
             text:String::new(),selected,speed:settings.speed,steps:settings.steps,player:Player::new(),current:None,
             notice:"Bật T4 khi cần tạo âm thanh. Không tự khởi tạo GPU.".into(),log:String::new(),rx:None,task:String::new(),
-            voice_name:String::new(),transcript:String::new(),reference:None,consent:false,close_after_stop:false,allow_close:false,settings_path,volume:settings.volume,voice_filter:String::new(),history_filter:String::new(),rename_id:None,rename_name:String::new(),recording:None,recorded:None,segment_index:0,segment_only:false,preview:player::Preview::new(),preset_slot:None,provenance:String::new(),permission:String::new(),merge_ids:Vec::new(),gap_ms:300,reduce_motion:settings.reduce_motion})
+            voice_name:String::new(),transcript:String::new(),reference:None,consent:false,close_after_stop:false,allow_close:false,settings_path,volume:settings.volume,voice_filter:String::new(),history_filter:String::new(),rename_id:None,rename_name:String::new(),recording:None,recorded:None,segment_index:0,segment_only:false,preview:player::Preview::new(),preset_slot:None,provenance:String::new(),permission:String::new(),merge_ids:Vec::new(),gap_ms:300,reduce_motion:settings.reduce_motion,queue:VecDeque::new(),queue_paused:false,active_generation:false,task_started:None})
     }
     fn busy(&self)->bool{self.rx.is_some()}
     fn owned(&self)->bool{!matches!(self.cloud.session(),Ok(None))}
     fn launch(&mut self,ctx:&egui::Context,title:&str,work:impl FnOnce(Cloud)->Result<Event>+Send+'static){
         if self.busy(){return}
         self.task=title.into();
+        self.task_started=Some(Instant::now());
         self.notice=title.into();
         let (tx,rx)=mpsc::channel();
         self.rx=Some(rx);
@@ -79,6 +82,7 @@ impl App {
         self.launch(ctx,"Chuẩn bị T4 và OmniVoice…",|c|Ok(Event::Started(c.start()?)));
     }
     fn stop(&mut self,ctx:&egui::Context){
+        self.queue_paused=true;
         self.ready=false;
         self.launch(ctx,"Giải phóng runtime…",|c|Ok(Event::Stopped(c.stop()?)));
     }
@@ -86,7 +90,7 @@ impl App {
         PRESETS.iter().find(|(id,_)|*id==self.selected.as_str()).map(|(_,n)|n.to_string())
             .or_else(||self.voices.iter().find(|v|v.id==self.selected).map(|v|v.name.clone())).unwrap_or("Tự động".into())
     }
-    fn generate(&mut self,ctx:&egui::Context){
+    fn enqueue(&mut self,ctx:&egui::Context){
         let parts=self.text.split("\n\n").map(str::trim).filter(|s|!s.is_empty()).collect::<Vec<_>>();
         let text=if self.segment_only{parts.get(self.segment_index).copied().unwrap_or("").to_owned()}else{self.text.trim().to_owned()};
         if !self.ready||text.is_empty()||text.chars().count()>12000{return}
@@ -95,7 +99,40 @@ impl App {
         let reference=v.as_ref().map(|v|v.path.clone());
         let request=Request{text:text.clone(),voice:if v.is_some(){"custom".into()}else{self.selected.clone()},steps:self.steps,speed:self.speed,
             consent:v.is_some(),ref_text:v.map(|v|v.transcript).unwrap_or_default(),reference_suffix:None};
-        self.launch(ctx,"Đang tổng hợp giọng nói…",move|c|{let (path,log)=c.generate(request,reference)?;Ok(Event::Generated(path,log,text,label))});
+        if self.queue.len()>=30{self.notice="Hàng đợi đã đủ 30 tác vụ.".into();return;}
+        self.queue.push_back(QueuedJob{request,reference,label});
+        self.notice=format!("Đã thêm tác vụ, {} đang chờ.",self.queue.len());
+        self.dispatch_queue(ctx);
+    }
+    fn dispatch_queue(&mut self,ctx:&egui::Context){
+        if self.busy()||!self.ready||self.queue_paused{return;}
+        if let Some(job)=self.queue.pop_front(){
+            self.active_generation=true;
+            self.launch(ctx,"Đang tổng hợp giọng nói…",move|c|{
+                let text=job.request.text.clone();
+                let (path,log)=c.generate(job.request,job.reference)?;
+                Ok(Event::Generated(path,log,text,job.label))
+            });
+        }
+    }
+    fn queue_ui(&mut self,ui:&mut egui::Ui,ctx:&egui::Context){
+        ui.separator();
+        ui.horizontal_wrapped(|ui|{
+            ui.label(RichText::new(format!("Hàng đợi / {} đang chờ",self.queue.len())).strong());
+            if ui.button(if self.queue_paused{"Tiếp tục"}else{"Tạm dừng hàng đợi"}).clicked(){self.queue_paused=!self.queue_paused;}
+            if ui.add_enabled(!self.queue.is_empty(),egui::Button::new("Xóa tác vụ chờ")).clicked()&&Self::confirm("Xóa hàng đợi","Xóa các tác vụ chưa chạy? Audio đã tạo không bị ảnh hưởng."){self.queue.clear();}
+        });
+        if self.active_generation{ui.small("Một tác vụ đang chạy. Tạm dừng chỉ áp dụng cho các tác vụ chưa bắt đầu.");}
+        if self.queue_paused{ui.label(RichText::new("Hàng đợi đang tạm dừng.").color(theme::WARNING));}
+        let mut remove=None;
+        for (i,job) in self.queue.iter().enumerate(){
+            ui.horizontal_wrapped(|ui|{
+                ui.label(format!("{} / {} / {}",i+1,job.label,job.request.text.chars().take(52).collect::<String>()));
+                if ui.button("Bỏ").clicked(){remove=Some(i);}
+            });
+        }
+        if let Some(i)=remove{self.queue.remove(i);}
+        self.dispatch_queue(ctx);
     }
     fn open_audio(&mut self,path:PathBuf){
         self.current=Some(path.clone());
@@ -108,6 +145,9 @@ impl App {
             _=>return
         };
         self.rx=None;
+        self.task_started=None;
+        let was_generation=self.active_generation;
+        self.active_generation=false;
         match event{
             Event::Started(log)=>{self.ready=true;self.log=log;self.notice="T4 • OmniVoice sẵn sàng".into();}
             Event::Stopped(log)=>{self.ready=false;self.log=log;self.notice="GPU đã tắt.".into();
@@ -119,8 +159,9 @@ impl App {
                 if let Ok(h)=self.library.history(){self.history=h;}
                 self.open_audio(path);
             }
-            Event::Error(e)=>{self.ready=false;self.close_after_stop=false;self.notice=format!("Lỗi: {e}");self.log=e;}
+            Event::Error(e)=>{if was_generation||self.task.contains("T4")||self.task.contains("runtime"){self.ready=false;}self.queue_paused=true;self.close_after_stop=false;self.notice=format!("Lỗi: {e}");self.log=e;}
         }
+        self.dispatch_queue(ctx);
     }
     fn nav(&mut self,ui:&mut egui::Ui,page:Page,label:&str){
         if ui.add_sized([ui.available_width(),theme::CONTROL],egui::Button::new(RichText::new(label).size(15.0)).selected(self.page==page)).clicked(){self.page=page;}
@@ -153,9 +194,10 @@ impl App {
         let segments=self.text.split("\n\n").map(str::trim).filter(|s|!s.is_empty()).collect::<Vec<_>>();
         ui.horizontal_wrapped(|ui|{ui.checkbox(&mut self.segment_only,"Chỉ tạo đoạn đã chọn");
             if !segments.is_empty(){self.segment_index=self.segment_index.min(segments.len()-1);egui::ComboBox::from_id_salt("segment").selected_text(format!("Đoạn {} / {}",self.segment_index+1,segments.len())).show_ui(ui,|ui|{for (i,s) in segments.iter().enumerate(){ui.selectable_value(&mut self.segment_index,i,format!("{} · {}",i+1,s.chars().take(45).collect::<String>()));}});}});
-        let valid=self.ready&&!self.busy()&&!self.text.trim().is_empty()&&(if self.segment_only{segments.get(self.segment_index).is_some_and(|s|s.chars().count()<=12000)}else{self.text.chars().count()<=12000});
+        let valid=self.ready&&self.queue.len()<30&&!self.text.trim().is_empty()&&(if self.segment_only{segments.get(self.segment_index).is_some_and(|s|s.chars().count()<=12000)}else{self.text.chars().count()<=12000});
         if !self.ready{ui.label(RichText::new("Bật GPU T4 để bắt đầu tổng hợp.").color(theme::MUTED));}
-        if ui.add_enabled(valid,theme::primary("Tạo giọng nói")).clicked(){self.generate(ctx);}
+        if ui.add_enabled(valid,theme::primary(if self.busy()||self.queue_paused{"Thêm vào hàng đợi"}else{"Tạo giọng nói"})).clicked(){self.enqueue(ctx);}
+        self.queue_ui(ui,ctx);
         ui.separator();
         ui.label(RichText::new("Âm thanh đầu ra").strong());
         if ui.add(egui::Slider::new(&mut self.volume,0.0..=1.0).text("Âm lượng")).changed(){self.player.set_volume(self.volume);}
@@ -267,7 +309,7 @@ impl App {
                 if ui.button("Nghe thử").clicked(){self.player.pause();if let Err(e)=self.preview.play(&v.path,self.volume){self.notice=e.to_string();}}
                 if let Ok(Some((source,permission)))=self.library.preset_rights(&v.id){ui.small("Có metadata quyền sử dụng").on_hover_text(format!("{source}\n{permission}"));}
                 if ui.button("Dùng").clicked(){self.selected=v.id.clone();self.page=Page::Studio;}
-                if ui.add_enabled(!self.busy(),egui::Button::new("Xóa")).clicked()&&Self::confirm("Xóa giọng","Xóa bản ghi cục bộ? Cache GPU được giải phóng khi tắt runtime."){
+                if ui.add_enabled(!self.busy()&&!self.queue.iter().any(|j|j.reference.as_ref()==Some(&v.path)),egui::Button::new("Xóa")).clicked()&&Self::confirm("Xóa giọng","Xóa bản ghi cục bộ? Cache GPU được giải phóng khi tắt runtime."){
                     self.preview.stop();
                     match self.library.delete_voice(&v.id){Ok(())=>{self.voices=self.library.voices().unwrap_or_default();if self.selected==v.id{self.selected="auto".into();}},Err(e)=>self.notice=e.to_string()}
                 }
@@ -333,7 +375,13 @@ impl App {
             if ui.add_enabled(!self.busy(),egui::Button::new("Kiểm tra CU")).clicked(){self.launch(ctx,"Kiểm tra CU…",|c|Ok(Event::Info(c.usage()?)));}
             if ui.add_enabled(!self.busy()&&self.owned(),egui::Button::new("Kết nối lại / load model")).clicked(){self.start(ctx);}
         });
-        ui.label("Nếu runtime đã hết hạn: xác nhận trong colab sessions trước khi xóa marker session.json cục bộ. Không tự cấp phát lại.");
+        ui.label("Nếu runtime đã hết hạn, kiểm tra danh sách session. Không tự cấp phát lại.");
+        if ui.add_enabled(!self.busy()&&self.owned(),egui::Button::new("Kiểm tra session hết hạn")).clicked(){
+            self.launch(ctx,"Kiểm tra danh sách runtime…",|c|Ok(Event::Info(c.sessions()?)));
+        }
+        if ui.add_enabled(!self.busy()&&self.owned()&&!self.ready,egui::Button::new("Bỏ marker session đã hết hạn")).clicked()&&Self::confirm("Xác nhận session đã mất","Chỉ tiếp tục nếu đã xác nhận session của app không còn tồn tại trên Colab. Xóa marker không dừng GPU."){
+            self.launch(ctx,"Đối chiếu runtime trước khi bỏ marker…",|c|Ok(Event::Info(c.forget_expired()?)));
+        }
         ui.separator();
         ui.add(egui::TextEdit::multiline(&mut self.log).desired_width(f32::INFINITY).desired_rows(12).interactive(false).font(FontId::monospace(12.0)));
     }
@@ -350,6 +398,7 @@ impl eframe::App for App{
         if self.page!=Page::Voices&&self.recording.is_some(){self.recording=None;self.notice="Đã hủy ghi âm khi rời thư viện.".into();}
         if ctx.input(|i|i.viewport().close_requested())&&!self.allow_close{
             if self.busy(){ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);self.notice="Tác vụ đang chạy; chưa thể đóng an toàn.".into();}
+            else if !self.queue.is_empty()&&!Self::confirm("Đóng ứng dụng","Các tác vụ đang chờ sẽ không được lưu. Đóng ứng dụng?"){ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);}
             else if self.owned(){
                 if Self::confirm("Runtime có thể đang hoạt động","Tắt GPU trước khi đóng? Chọn No để giữ session (có thể tiếp tục tiêu thụ CU)."){
                     ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);self.close_after_stop=true;self.stop(ctx);
@@ -376,7 +425,7 @@ impl eframe::App for App{
             ui.add_space(16.0);ui.separator();ui.small("OmniVoice / FP16");ui.small("NVIDIA T4 / thủ công");
         });
         egui::TopBottomPanel::bottom("status").show(ctx,|ui|{
-            ui.horizontal_wrapped(|ui|{if self.busy(){if self.reduce_motion{ui.small("Đang xử lý");}else{ui.spinner();}}ui.label(self.notice.chars().take(300).collect::<String>());});
+            ui.horizontal_wrapped(|ui|{if self.busy(){if self.reduce_motion{ui.small("Đang xử lý");}else{ui.spinner();}if let Some(t)=self.task_started{ui.small(format!("{} s",t.elapsed().as_secs()));}}ui.label(self.notice.chars().take(300).collect::<String>());});
         });
         egui::CentralPanel::default().show(ctx,|ui|{
             egui::ScrollArea::vertical().id_salt("main-page").show(ui,|ui|{
@@ -385,7 +434,7 @@ impl eframe::App for App{
                 }});
             });
         });
-        if self.player.active()||self.recording.is_some()||(self.busy()&&!self.reduce_motion){ctx.request_repaint_after(Duration::from_millis(if self.reduce_motion{120}else{33}));}
+        if self.player.active()||self.recording.is_some()||self.busy(){ctx.request_repaint_after(Duration::from_millis(if self.reduce_motion{250}else{33}));}
     }
 }
 fn run()->Result<()>{

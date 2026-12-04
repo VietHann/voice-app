@@ -22,3 +22,5 @@ No release publishing until native and live GPU validation pass. CI must not all
 - [x] Implement local ordered WAV merging with adjustable gaps and unit test; CI pending.
 
 - [x] Shared native design tokens, navigation shortcuts, reduced motion, empty-state guidance and GPU status transition; visual/CI validation pending.
+
+- [x] Implement in-memory queue, pause/resume, pending-job removal, elapsed status and conservative expired-session marker recovery; new CI pending.
