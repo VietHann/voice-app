@@ -51,11 +51,36 @@ impl Worker{
         if !r.ok{bail!("{}",r.error.unwrap_or_else(||"Local worker error".into()));}
         Ok(r.log.unwrap_or_default())
     }
-    fn call(&mut self,op:&str,timeout:u64)->Result<String>{
+    fn send(&mut self,op:&str)->Result<()>{
         serde_json::to_writer(&mut self.input,&json!({"op":op}))?;
         self.input.write_all(b"\n")?;
         self.input.flush()?;
+        Ok(())
+    }
+    fn call(&mut self,op:&str,timeout:u64)->Result<String>{
+        self.send(op)?;
         self.receive(timeout)
+    }
+    fn generate_cancellable(&mut self,cancel:&AtomicBool)->Result<String>{
+        if cancel.load(Ordering::Acquire){bail!("Local job cancelled before inference");}
+        self.send("generate")?;
+        let deadline=Instant::now()+Duration::from_secs(1200);
+        loop{
+            if cancel.load(Ordering::Acquire)||Instant::now()>=deadline{
+                let _=self.child.kill();
+                let _=self.child.wait();
+                bail!(if cancel.load(Ordering::Acquire){"Local inference cancelled; restart the model to continue"}else{"Local inference timed out; model stopped"});
+            }
+            match self.rx.recv_timeout(Duration::from_millis(100)){
+                Ok(line)=>{
+                    let r:Reply=serde_json::from_str(&line).context("Invalid worker reply")?;
+                    if !r.ok{bail!("{}",r.error.unwrap_or_else(||"Local worker error".into()));}
+                    return Ok(r.log.unwrap_or_default());
+                },
+                Err(mpsc::RecvTimeoutError::Timeout)=>{},
+                Err(mpsc::RecvTimeoutError::Disconnected)=>bail!("Local worker exited"),
+            }
+        }
     }
 }
 impl Drop for Worker{
@@ -68,10 +93,12 @@ impl Drop for Worker{
 
 #[derive(Clone)]
 pub struct Local{
-    root:PathBuf,worker:Arc<Mutex<Option<Worker>>>,running:Arc<AtomicBool>,
+    root:PathBuf,worker:Arc<Mutex<Option<Worker>>>,running:Arc<AtomicBool>,cancel:Arc<AtomicBool>,
 }
 impl Local{
-    pub fn new(root:PathBuf)->Self{Self{root,worker:Arc::new(Mutex::new(None)),running:Arc::new(AtomicBool::new(false))}}
+    pub fn new(root:PathBuf)->Self{Self{root,worker:Arc::new(Mutex::new(None)),running:Arc::new(AtomicBool::new(false)),cancel:Arc::new(AtomicBool::new(false))}}
+    pub fn prepare_generation(&self){self.cancel.store(false,Ordering::Release);}
+    pub fn cancel_generation(&self){self.cancel.store(true,Ordering::Release);}
     pub fn is_running(&self)->bool{self.running.load(Ordering::Acquire)}
     pub fn probe(&self,python:&str)->Result<String>{
         let w=Worker::spawn(&self.root,python,true)?;
@@ -123,7 +150,7 @@ impl Local{
                     req.reference_suffix=Some(suffix);
                 }
                 fs::write(root.join("request.json"),serde_json::to_vec(&req)?)?;
-                let log=w.call("generate",1200)?;
+                let log=w.generate_cancellable(&self.cancel)?;
                 let out=root.join("output.wav");
                 let reader=hound::WavReader::open(&out)?;
                 if reader.duration()==0{bail!("Empty WAV");}
@@ -144,6 +171,8 @@ mod tests{
     #[test]fn local_construction_is_inert(){
         let t=tempfile::tempdir().unwrap();let local=Local::new(t.path().into());
         assert!(!local.is_running());assert_eq!(local.status().unwrap(),"Local GPU OFF");
+        local.cancel_generation();assert!(local.cancel.load(Ordering::Acquire));
+        local.prepare_generation();assert!(!local.cancel.load(Ordering::Acquire));
         assert_eq!(local.stop().unwrap(),"Local GPU released");
         assert_eq!(fs::read_dir(t.path()).unwrap().count(),0);
     }

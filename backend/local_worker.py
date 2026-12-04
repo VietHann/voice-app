@@ -3,7 +3,7 @@ import contextlib
 import io
 import json
 import sys
-import traceback
+import time
 from pathlib import Path
 
 PREFIX = "VOICE_IPC "
@@ -32,9 +32,10 @@ def run():
     if probe:
         reply(True, info=info, log=json.dumps(info, ensure_ascii=True))
         return
+    started=time.monotonic()
     ns = {"__name__":"voice_studio_engine","VOICE_STUDIO_LOCAL_ROOT":str(root)}
     exec(compile(engine.read_text(encoding="utf-8"),str(engine),"exec"),ns)
-    reply(True, info=info, log=f"Local GPU ready: {info['gpu']} / OmniVoice FP16")
+    reply(True, info=info, log=f"Local GPU ready: {info['gpu']} / OmniVoice FP16 / load {time.monotonic()-started:.2f}s")
     for line in sys.stdin:
         try:
             msg = json.loads(line)

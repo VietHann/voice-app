@@ -30,3 +30,5 @@ No release publishing until native and live GPU validation pass. CI must not all
 - [x] Implement optional local NVIDIA CUDA worker with private stdin/stdout IPC, shared Python engine and Rust routing; live CUDA tests pending.
 
 - [x] Wire local GPU selector, Python path preference, CUDA probe, VRAM diagnostics and start/stop into native UI; CI/live tests pending.
+
+- [x] Implement local inference cancellation and measured model-load duration in worker logs; CI/live testing pending. Remote cancellation remains open.

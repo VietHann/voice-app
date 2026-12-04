@@ -27,6 +27,8 @@ impl Engine{
     pub fn generate(&self,req:Request,reference:Option<PathBuf>)->Result<(PathBuf,String)>{
         match self.mode{Mode::Colab=>self.cloud.generate(req,reference),Mode::Local=>self.local.generate(req,reference)}
     }
+    pub fn prepare_generation(&self){if self.mode==Mode::Local{self.local.prepare_generation();}}
+    pub fn cancel_local_generation(&self){if self.mode==Mode::Local{self.local.cancel_generation();}}
     pub fn probe_local(&self)->Result<String>{self.local.probe(&self.python)}
     pub fn usage(&self)->Result<String>{if self.mode!=Mode::Colab{bail!("Local mode does not use Colab CU");}self.cloud.usage()}
     pub fn sessions(&self)->Result<String>{self.cloud.sessions()}

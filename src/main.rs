@@ -116,6 +116,7 @@ impl App {
     fn dispatch_queue(&mut self,ctx:&egui::Context){
         if self.busy()||!self.ready||self.queue_paused{return;}
         if let Some(job)=self.queue.pop_front(){
+            self.cloud.prepare_generation();
             self.active_generation=true;
             self.launch(ctx,"Đang tổng hợp giọng nói…",move|c|{
                 let text=job.request.text.clone();
@@ -131,7 +132,14 @@ impl App {
             if ui.button(if self.queue_paused{"Tiếp tục"}else{"Tạm dừng hàng đợi"}).clicked(){self.queue_paused=!self.queue_paused;}
             if ui.add_enabled(!self.queue.is_empty(),egui::Button::new("Xóa tác vụ chờ")).clicked()&&Self::confirm("Xóa hàng đợi","Xóa các tác vụ chưa chạy? Audio đã tạo không bị ảnh hưởng."){self.queue.clear();}
         });
-        if self.active_generation{ui.small("Một tác vụ đang chạy. Tạm dừng chỉ áp dụng cho các tác vụ chưa bắt đầu.");}
+        if self.active_generation{
+            ui.small("Một tác vụ đang chạy. Tạm dừng chỉ áp dụng cho các tác vụ chưa bắt đầu.");
+            if self.cloud.mode==Mode::Local&&ui.button("Hủy inference local").clicked()&&Self::confirm("Hủy inference","Dừng tác vụ local và giải phóng model khỏi GPU? Tác vụ đang chờ được giữ lại."){
+                self.queue_paused=true;
+                self.cloud.cancel_local_generation();
+                self.notice="Đang hủy inference local…".into();
+            }
+        }
         if self.queue_paused{ui.label(RichText::new("Hàng đợi đang tạm dừng.").color(theme::WARNING));}
         let mut remove=None;
         for (i,job) in self.queue.iter().enumerate(){
