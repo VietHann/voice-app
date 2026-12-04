@@ -34,6 +34,12 @@ PRESETS = {
 }
 if not torch.cuda.is_available():
     raise RuntimeError("CUDA GPU unavailable; refusing CPU fallback")
+if "T4" not in torch.cuda.get_device_name(0):
+    raise RuntimeError("Expected NVIDIA T4; stop the runtime")
+if globals().get("MODEL") is not None:
+    del MODEL
+    globals().pop("PROMPTS", None)
+    torch.cuda.empty_cache()
 MODEL = OmniVoice.from_pretrained("k2-fsa/OmniVoice", device_map="cuda", dtype=torch.float16, load_asr=True)
 SR = MODEL.sampling_rate
 PROMPTS = {}
@@ -90,4 +96,5 @@ def synthesize_request():
         for suffix in (".wav", ".mp3", ".flac", ".m4a", ".ogg"):
             (ROOT / ("reference" + suffix)).unlink(missing_ok=True)
 
+VOICE_ENGINE_VERSION = "2"
 print("VOICE_MODEL_READY", torch.cuda.get_device_name(0))

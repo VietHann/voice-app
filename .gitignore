@@ -7,3 +7,4 @@ data/
 *.mp3
 *.flac
 *.m4a
+/target/
